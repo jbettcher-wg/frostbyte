@@ -1570,8 +1570,8 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +#endif // ENABLE(ASSEMBLER) && CPU(PPC64)
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h
 --- a/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h	1969-12-31 17:00:00.000000000 -0700
-+++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h	2026-11-12 20:50:01.483658331 -0600
-@@ -0,0 +1,8392 @@
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerPPC64.h	2026-11-13 11:53:36.693053839 -0600
+@@ -0,0 +1,8448 @@
 +/*
 + * Copyright (C) 2026 Justin Bettcher. All rights reserved.
 + *
@@ -2903,7 +2903,6 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +            return;
 +        }
 +        m_assembler.slwi(dest, src, shift);
-+        maskLow32(dest);
 +    }
 +
 +    void lshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
@@ -3045,7 +3044,6 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +            return;
 +        }
 +        m_assembler.srwi(dest, src, shift);
-+        maskLow32(dest);
 +    }
 +
 +    void urshift32(TrustedImm32 imm, RegisterID shiftAmount, RegisterID dest)
@@ -3095,7 +3093,6 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    {
 +        uint32_t shift = static_cast<uint32_t>(imm.m_value) & 31;
 +        m_assembler.rotlwi(dest, src, (32 - shift) & 31);
-+        maskLow32(dest);
 +    }
 +
 +    void rotateRight32(TrustedImm32 imm, RegisterID srcDst) { rotateRight32(srcDst, imm, srcDst); }
@@ -3110,9 +3107,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    void rotateRight32(RegisterID src, RegisterID shiftAmount, RegisterID dest, RegisterID scratch)
 +    {
 +        m_assembler.subfic(scratch, shiftAmount, 32);
-+        m_assembler.andi_(scratch, scratch, 31);
 +        m_assembler.rlwnm(dest, src, scratch, 0, 31);
-+        maskLow32(dest);
 +    }
 +
 +    void rotateRight64(RegisterID src, TrustedImm32 imm, RegisterID dest)
@@ -3131,7 +3126,6 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    void rotateRight64(RegisterID src, RegisterID shiftAmount, RegisterID dest, RegisterID scratch)
 +    {
 +        m_assembler.subfic(scratch, shiftAmount, 64);
-+        m_assembler.andi_(scratch, scratch, 63);
 +        m_assembler.rldcl(dest, src, scratch, 0);
 +    }
 +
@@ -3143,13 +3137,11 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    void rotateLeft32(RegisterID src, TrustedImm32 imm, RegisterID dest)
 +    {
 +        m_assembler.rotlwi(dest, src, static_cast<uint32_t>(imm.m_value) & 31);
-+        maskLow32(dest);
 +    }
 +
 +    void rotateLeft32(RegisterID src, RegisterID shiftAmount, RegisterID dest)
 +    {
 +        m_assembler.rlwnm(dest, src, shiftAmount, 0, 31);
-+        maskLow32(dest);
 +    }
 +
 +    void rotateLeft64(RegisterID src, TrustedImm32 imm, RegisterID dest)
@@ -3650,6 +3642,20 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        if (!(inverted & (inverted + 1))) {
 +            unsigned n = WTF::fastLog2(inverted + 1);
 +            m_assembler.rldicr(dest, src, 0, 63 - n);
++            return true;
++        }
++        // Any single contiguous run of 1-bits [mb, me] in 64-bit PowerPC bit numbering.
++        unsigned tz = std::countr_zero(mask);
++        uint64_t shifted = mask >> tz;
++        if (!(shifted & (shifted + 1))) {
++            unsigned mb = std::countl_zero(mask);
++            unsigned me = 63 - tz;
++            if (mb >= 32) {
++                m_assembler.rlwinm(dest, src, 0, mb - 32, me - 32);
++                return true;
++            }
++            m_assembler.rldicl(dest, src, 0, mb);
++            m_assembler.rldicr(dest, dest, 0, me);
 +            return true;
 +        }
 +        return false;
@@ -5693,10 +5699,16 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +
 +    Jump jump()
 +    {
++        bool shortenable = !m_nextBranchIsPatchable && Options::usePPC64ShortBranches();
 +        m_nextBranchIsPatchable = false;
 +        auto label = m_assembler.label();
-+        m_assembler.insn(Assembler::nopInsn());
-+        m_assembler.insn(Assembler::unlinkedBranchInsn(false));
++        if (shortenable) {
++            m_assembler.insn(Assembler::unlinkedBranchInsn(false));
++            m_assembler.insn(Assembler::nopInsn());
++        } else {
++            m_assembler.insn(Assembler::nopInsn());
++            m_assembler.insn(Assembler::unlinkedBranchInsn(false));
++        }
 +        return Jump(label);
 +    }
 +
@@ -7635,20 +7647,35 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    // hand JavaScript back the number 5.
 +    void branchConvertDoubleToInt32(FPRegisterID src, RegisterID dest, JumpList& failureCases, FPRegisterID, bool negZeroCheck = true)
 +    {
-+        m_assembler.fctiwz(fpTempRegister, src);     // saturating 32-bit convert
 +#if CPU(PPC64_E6500)
-+        // fctiwz leaves the word in the low half of the FPR, which stfd puts
-+        // at +4 on this big-endian target. lwz gives the zero-extended result,
-+        // lwa the sign-extended one fcfid needs for the round trip.
++        // On classic PowerPC (no VSX), fctiwz -> stfd -> lwz/lwa -> std -> lfd -> fcfid
++        // pays two back-to-back load-hit-store crossings (~50 ns on e6500) plus a third
++        // for the -0.0 check. Convert to 64-bit integer with fctidz, start the stfd(s)
++        // draining through the store queue, and run fcfid + fcmpu directly in the FPR
++        // without crossing back through memory. By the time ld reads the integer result,
++        // the store has drained during the ~12+ cycles of FPU work.
++        m_assembler.fctidz(fpTempRegister, src);
 +        m_assembler.stfd(fpTempRegister, PPC64Registers::r1, e6500Slot0);
-+        m_assembler.lwz(dest, PPC64Registers::r1, e6500Slot0 + 4);
-+        m_assembler.lwa(PPC64Registers::r0, PPC64Registers::r1, e6500Slot0 + 4);
-+        m_assembler.std(PPC64Registers::r0, PPC64Registers::r1, e6500Slot0);
-+        m_assembler.lfd(fpTempRegister, PPC64Registers::r1, e6500Slot0);
++        if (negZeroCheck)
++            m_assembler.stfd(src, PPC64Registers::r1, e6500Slot1);
++        m_assembler.fcfid(fpTempRegister, fpTempRegister);
++        failureCases.append(makeBranch(emitDoubleCompare(DoubleNotEqualOrUnordered, fpTempRegister, src)));
++        m_assembler.ld(PPC64Registers::r0, PPC64Registers::r1, e6500Slot0);
++        m_assembler.extsw(dest, PPC64Registers::r0);
++        m_assembler.cmpd(CRField::CR0, PPC64Registers::r0, dest);
++        m_assembler.clrldi(dest, dest, 32);
++        failureCases.append(makeBranch({ CRBit::EQ, false }));
++        if (!negZeroCheck)
++            return;
++        Jump notZero = branchTest32(NonZero, dest);
++        auto temp = temps<Data>();
++        m_assembler.ld(temp.data(), PPC64Registers::r1, e6500Slot1);
++        failureCases.append(makeBranch(emitCompare64(LessThan, temp.data(), static_cast<int64_t>(0))));
++        notZero.link(this);
 +#else
++        m_assembler.fctiwz(fpTempRegister, src);     // saturating 32-bit convert
 +        m_assembler.mfvsrwz(dest, fpTempRegister);
 +        m_assembler.mtvsrwa(fpTempRegister, dest);
-+#endif
 +        m_assembler.fcfid(fpTempRegister, fpTempRegister);
 +        // Unordered covers NaN; saturation covers out-of-range, because a
 +        // saturated result cannot compare equal to the value that saturated
@@ -7664,6 +7691,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        moveDoubleTo64(src, temp.data());
 +        failureCases.append(makeBranch(emitCompare64(LessThan, temp.data(), static_cast<int64_t>(0))));
 +        notZero.link(this);
++#endif
 +    }
 +    // Indirect call through `target`. For a C callee, ELFv2 wants the entry
 +    // address in r12 as well as in CTR, because the callee's global entry
@@ -7855,6 +7883,21 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        m_assembler.lfd(dest, PPC64Registers::r1, e6500Slot0);
 +    }
 +
++    // `unboxedBits` holds `boxed + numberTag`. Starts the store to the red zone
++    // first, evaluates `(unboxedBits & ~sign) <= +inf` in GPRs while the store
++    // drains through the store queue, and reloads `dest` before branching on CR0.
++    Jump move64ToDoubleAndBranchIfRealNumber(RegisterID unboxedBits, FPRegisterID dest)
++    {
++        auto temp = temps<Data, Memory>();
++        m_assembler.std(unboxedBits, PPC64Registers::r1, e6500Slot0);
++        m_assembler.clrldi(temp.data(), unboxedBits, 1);
++        m_assembler.li(temp.memory(), 0x7ff0);
++        m_assembler.sldi(temp.memory(), temp.memory(), 48);
++        m_assembler.cmpld(CRField::CR0, temp.data(), temp.memory());
++        m_assembler.lfd(dest, PPC64Registers::r1, e6500Slot0);
++        return makeBranch({ CRBit::GT, false });
++    }
++
 +    // WebAssembly's float-in-FPR convention on this port is IPInt's: the raw
 +    // 32-bit single in the LOW word of the register image (the word stfd puts
 +    // at +4), where this MacroAssembler keeps a float in double format. BBQ
@@ -7959,11 +8002,11 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +    //                       powers of two and the result is a normal number.
 +    void e6500SqrtCore(FPRegisterID src, FPRegisterID dest)
 +    {
-+        // x is in dest; src is not read.
++        // x is in dest; src is not read. e6500Slot1 already holds 0.5 (stored in
++        // e6500SqrtDouble right after stfd(src) so both stores drain before reload).
 +        auto [p, q] = e6500BorrowableFPRs(src, dest);
 +        FPRegisterID g = fpTempRegister;
 +        FPRegisterID h = fpTempRegister2;
-+        e6500StoreHighConstant(0x3fe0, e6500Slot1); // 0.5
 +        m_assembler.stfd(p, PPC64Registers::r1, e6500Slot2);
 +        m_assembler.stfd(q, PPC64Registers::r1, e6500Slot3);
 +
@@ -8001,7 +8044,10 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        }
 +        FPRegisterID g = fpTempRegister;
 +        // Sign and biased exponent: 63 (2^-960) through 2046 is the fast range.
++        // Issue the 0.5 store between stfd(src) and ld(src) so stfd drains while
++        // the constant is constructed, and the 0.5 store drains before e6500SqrtCore.
 +        m_assembler.stfd(src, PPC64Registers::r1, e6500Slot0);
++        e6500StoreHighConstant(0x3fe0, e6500Slot1); // 0.5
 +        m_assembler.ld(PPC64Registers::r0, PPC64Registers::r1, e6500Slot0);
 +        m_assembler.rldicl(PPC64Registers::r0, PPC64Registers::r0, 12, 52);
 +        m_assembler.cmpldi(CRField::CR0, PPC64Registers::r0, 2046);
@@ -8060,8 +8106,10 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        FPRegisterID b = fpTempRegister2;
 +        auto r1 = PPC64Registers::r1;
 +        const int magic = e6500Slot0, one = e6500Slot1, operand = e6500Slot2, original = e6500Slot3;
++        const bool useCommpageMagic = canUseCommpage2To52();
 +
-+        e6500StoreHighConstant(0x4330, magic); // 2^52
++        if (!useCommpageMagic)
++            e6500StoreHighConstant(0x4330, magic); // 2^52
 +        if (mode != E6500Rounding::Nearest)
 +            e6500StoreHighConstant(0x3ff0, one);
 +        m_assembler.stfd(src, r1, original);
@@ -8069,18 +8117,23 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        case E6500Rounding::Ceil:
 +            m_assembler.fneg(a, src);
 +            m_assembler.stfd(a, r1, operand);
++            moveDouble(a, dest);
 +            break;
 +        case E6500Rounding::Trunc:
 +            m_assembler.fabs_(a, src);
 +            m_assembler.stfd(a, r1, operand);
++            moveDouble(a, dest);
 +            break;
 +        default:
 +            m_assembler.stfd(src, r1, operand);
++            moveDouble(src, dest);
 +            break;
 +        }
-+        m_assembler.lfd(dest, r1, operand);              // x'
 +
-+        m_assembler.lfd(a, r1, magic);
++        if (useCommpageMagic)
++            m_assembler.lfd(a, PPC64Registers::r0, commpage2To52Displacement);
++        else
++            m_assembler.lfd(a, r1, magic);
 +        m_assembler.fabs_(b, dest);
 +        m_assembler.fadd(b, b, a);
 +        m_assembler.fsub(b, b, a);                       // r = rint(|x'|)
@@ -8098,7 +8151,10 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Macr
 +        // |x'| > 2^52, infinity or NaN: x' itself.
 +        m_assembler.lfd(a, r1, operand);
 +        m_assembler.fabs_(a, a);
-+        m_assembler.lfd(b, r1, magic);
++        if (useCommpageMagic)
++            m_assembler.lfd(b, PPC64Registers::r0, commpage2To52Displacement);
++        else
++            m_assembler.lfd(b, r1, magic);
 +        m_assembler.fsub(b, b, a);
 +        m_assembler.lfd(a, r1, operand);
 +        m_assembler.fsel(dest, b, dest, a);
@@ -10014,8 +10070,8 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/Perf
  } // namespace Constants
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/PPC64Assembler.h b/Source/JavaScriptCore/assembler/PPC64Assembler.h
 --- a/Source/JavaScriptCore/assembler/PPC64Assembler.h	1969-12-31 17:00:00.000000000 -0700
-+++ b/Source/JavaScriptCore/assembler/PPC64Assembler.h	2026-11-12 20:50:01.486123308 -0600
-@@ -0,0 +1,1976 @@
++++ b/Source/JavaScriptCore/assembler/PPC64Assembler.h	2026-11-13 11:54:38.915916722 -0600
+@@ -0,0 +1,1978 @@
 +/*
 + * Copyright (C) 2026 Justin Bettcher. All rights reserved.
 + *
@@ -11586,7 +11642,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/PPC6
 +    // patchableBranchXX() family (everything JSC repatches later) keeps the long
 +    // form, as ARM64's branch compaction does. A short site can still be relinked to
 +    // any target within bc range, with one atomic word store.
-+    static constexpr uint32_t shortSiteMarker = (24u << 26) | 6; // ori r0, r0, 6
++    static constexpr uint32_t shortSiteMarker = (24u << 26); // ori r0, r0, 0 (nop)
 +
 +    static bool isShortenableGuard(uint32_t word)
 +    {
@@ -11628,7 +11684,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/PPC6
 +                return;
 +            }
 +        }
-+        uint32_t* branchWord = &location[jumpSiteWords - 1];
++        uint32_t* branchWord = (!link && (location[0] >> 26) == 18) ? &location[0] : &location[jumpSiteWords - 1];
 +#if ENABLE(JUMP_ISLANDS)
 +        // Out of `b` range: go via an island instead. The Memcpy flag selects
 +        // which writer the island body is published with, exactly as on
@@ -11657,12 +11713,13 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/PPC6
 +            int32_t bd = int32_t(int16_t(location[0] & 0xfffc));
 +            return reinterpret_cast<void*>(reinterpret_cast<intptr_t>(location) + bd);
 +        }
-+        uint32_t last = location[jumpSiteWords - 1];
++        const uint32_t* branchWord = ((location[0] >> 26) == 18) ? &location[0] : &location[jumpSiteWords - 1];
++        uint32_t last = *branchWord;
 +        RELEASE_ASSERT((last >> 26) == 18);
 +        int32_t field = int32_t(last & 0x03fffffc);
 +        if (field & 0x02000000)
 +            field |= int32_t(0xfc000000);
-+        return reinterpret_cast<void*>(reinterpret_cast<intptr_t>(&location[jumpSiteWords - 1]) + field);
++        return reinterpret_cast<void*>(reinterpret_cast<intptr_t>(branchWord) + field);
 +    }
 +
 +    static void linkJump(void* code, AssemblerLabel from, void* to)
@@ -11756,7 +11813,8 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/assembler/PPC6
 +    // relinkCall() and relinkJump() are handed.
 +    static void* prepareForAtomicRelinkJumpConcurrently(void* from, void* to)
 +    {
-+        uint32_t* branchWord = &static_cast<uint32_t*>(from)[jumpSiteWords - 1];
++        uint32_t* location = static_cast<uint32_t*>(from);
++        uint32_t* branchWord = ((location[0] >> 26) == 18) ? &location[0] : &location[jumpSiteWords - 1];
 +        if (canEmitJump(branchWord, to))
 +            return to;
 +        return ExecutableAllocator::singleton().getJumpIslandToConcurrently(branchWord, to);
@@ -17957,10 +18015,47 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirCode
          jit.emitRestore(calleeSaveRegisterAtOffsetList());
          jit.emitFunctionEpilogue();
      } else
+diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirCode.h b/Source/JavaScriptCore/b3/air/AirCode.h
+--- a/Source/JavaScriptCore/b3/air/AirCode.h	2026-07-27 09:40:28.309478800 -0600
++++ b/Source/JavaScriptCore/b3/air/AirCode.h	2026-11-13 12:13:01.539515767 -0600
+@@ -206,6 +206,11 @@
+     {
+         return m_prologueGenerators[entrypointIndex];
+     }
++    bool usesDefaultPrologueGenerator(unsigned entrypointIndex = 0) const
++    {
++        return entrypointIndex < m_prologueGenerators.size()
++            && m_prologueGenerators[entrypointIndex].ptr() == m_defaultPrologueGenerator.ptr();
++    }
+ 
+     void setNumEntrypoints(unsigned);
+ 
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirGenerate.cpp b/Source/JavaScriptCore/b3/air/AirGenerate.cpp
 --- a/Source/JavaScriptCore/b3/air/AirGenerate.cpp	2026-07-27 09:40:28.311792100 -0600
-+++ b/Source/JavaScriptCore/b3/air/AirGenerate.cpp	2026-11-12 20:50:01.490275157 -0600
-@@ -51,6 +51,7 @@
++++ b/Source/JavaScriptCore/b3/air/AirGenerate.cpp	2026-11-13 12:19:53.077162258 -0600
+@@ -32,11 +32,13 @@
+ #include "AirAllocateRegistersByGraphColoring.h"
+ #include "AirAllocateRegistersByGreedy.h"
+ #include "AirAllocateStackByGraphColoring.h"
++#include "AirArgInlines.h"
+ #include "AirCode.h"
+ #include "AirEliminateDeadCode.h"
+ #include "AirFixObviousSpills.h"
+ #include "AirFixPartialRegisterStalls.h"
+ #include "AirGenerationContext.h"
++#include "AirInstInlines.h"
+ #include "AirLogRegisterPressure.h"
+ #include "AirLowerAfterRegAlloc.h"
+ #include "AirLowerEntrySwitch.h"
+@@ -44,6 +46,7 @@
+ #include "AirOpcodeUtils.h"
+ #include "AirOptimizeBlockOrder.h"
+ #include "AirOptimizePairedLoadStore.h"
++#include "AirPhaseScope.h"
+ #include "AirReportUsedRegisters.h"
+ #include "AirSimplifyCFG.h"
+ #include "AirValidate.h"
+@@ -51,11 +54,243 @@
  #include "B3Procedure.h"
  #include "CCallHelpers.h"
  #include "CompilerTimingScope.h"
@@ -17968,7 +18063,253 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirGene
  #include "DisallowMacroScratchRegisterUsage.h"
  #include <wtf/IndexMap.h>
  
-@@ -186,6 +187,13 @@
+ namespace JSC { namespace B3 { namespace Air {
+ 
++#if CPU(PPC64_E6500)
++namespace {
++
++// Classic PowerPC (e6500/G5) has no direct GPR<->FPR moves: Move64ToDouble and
++// MoveDoubleTo64 expand to a back-to-back store + reload through -8(%r1). On the
++// in-order e6500, an FPR load from a just-stored GPR address (or vice versa) cannot
++// forward from the store queue and stalls the load/store unit for ~12 cycles,
++// blocking younger loads behind it.
++//
++// After register and stack allocation, split each register-to-register Move64ToDouble /
++// MoveDoubleTo64 into an explicit red-zone store and reload using dedicated 8-byte
++// slots in the 288-byte Darwin PPC64 red zone (-80(%r1) .. -200(%r1), disjoint from
++// MacroAssemblerPPC64's -8..-32 and -64..-72 scratch slots), hoisting the store up to
++// the definition of the source register and sinking the load down to the first use of
++// the destination register within the basic block.
++bool isPureRegALUOrFPU(Inst& inst)
++{
++    switch (inst.kind.opcode) {
++    case Add32:
++    case Sub32:
++    case Mul32:
++    case And32:
++    case Or32:
++    case Xor32:
++    case Lshift32:
++    case Rshift32:
++    case Urshift32:
++    case Add64:
++    case Sub64:
++    case Mul64:
++    case And64:
++    case Or64:
++    case Xor64:
++    case Lshift64:
++    case Rshift64:
++    case Urshift64:
++    case Move:
++    case Move32:
++    case Not32:
++    case Not64:
++    case Neg32:
++    case Neg64:
++    case CountLeadingZeros32:
++    case CountLeadingZeros64:
++    case ExtractUnsignedBitfield32:
++    case ExtractUnsignedBitfield64:
++    case InsertUnsignedBitfieldInZero32:
++    case InsertUnsignedBitfieldInZero64:
++    case ClearBitsWithMask32:
++    case ClearBitsWithMask64:
++    case OrNot32:
++    case OrNot64:
++    case XorNot32:
++    case XorNot64:
++    case SignExtend8To32:
++    case SignExtend16To32:
++    case SignExtend32To64:
++    case ZeroExtend8To32:
++    case ZeroExtend16To32:
++    case AddDouble:
++    case SubDouble:
++    case MulDouble:
++    case DivDouble:
++    case MoveDouble:
++    case AbsDouble:
++    case NegateDouble:
++        break;
++    default:
++        return false;
++    }
++    if (inst.hasNonArgEffects())
++        return false;
++    for (const Arg& arg : inst.args()) {
++        if (arg.isTmp()) {
++            Reg r = arg.tmp().reg();
++            if (!r || r == PPC64Registers::r0 || r == CCallHelpers::stackPointerRegister
++                || r == MacroAssembler::fpTempRegister || r == MacroAssembler::fpTempRegister2)
++                return false;
++            continue;
++        }
++        if (arg.isImm() || arg.isBitImm() || arg.isBitImm64())
++            continue;
++        return false;
++    }
++    return true;
++}
++
++bool isSafeMemoryLoad(Inst& inst, int32_t myOffset)
++{
++    switch (inst.kind.opcode) {
++    case Move:
++    case Move32:
++    case MoveDouble:
++    case MoveFloat:
++    case SignExtend8To32:
++    case SignExtend16To32:
++    case SignExtend32To64:
++    case ZeroExtend8To32:
++    case ZeroExtend16To32:
++        break;
++    default:
++        return false;
++    }
++    if (inst.hasNonArgEffects() || inst.args().size() != 2)
++        return false;
++    const Arg& src = inst.args()[0];
++    const Arg& dst = inst.args()[1];
++    if (!src.isAddr() || !dst.isTmp())
++        return false;
++    Reg baseReg = src.base().reg();
++    Reg dstReg = dst.tmp().reg();
++    if (!baseReg || !dstReg || baseReg == PPC64Registers::r0 || dstReg == PPC64Registers::r0
++        || dstReg == CCallHelpers::stackPointerRegister
++        || dstReg == MacroAssembler::fpTempRegister || dstReg == MacroAssembler::fpTempRegister2)
++        return false;
++    int64_t offset = src.offset();
++    if (offset < -32768 || offset > 32767 || (offset & 3))
++        return false;
++    if (baseReg == CCallHelpers::stackPointerRegister && offset == myOffset)
++        return false;
++    return true;
++}
++
++bool isOtherRedZoneStore(Inst& inst, int32_t myOffset)
++{
++    if (inst.kind.opcode != Move && inst.kind.opcode != MoveDouble)
++        return false;
++    if (inst.hasNonArgEffects() || inst.args().size() != 2)
++        return false;
++    const Arg& src = inst.args()[0];
++    const Arg& dst = inst.args()[1];
++    if (!src.isTmp() || !dst.isAddr())
++        return false;
++    if (dst.base().reg() != CCallHelpers::stackPointerRegister)
++        return false;
++    int64_t offset = dst.offset();
++    return offset <= -80 && offset >= -144 && offset != myOffset;
++}
++
++bool isRegToRegCrossing(Inst& inst)
++{
++    if (inst.hasNonArgEffects() || inst.args().size() != 2)
++        return false;
++    if (inst.kind.opcode == Move64ToDouble)
++        return inst.args()[0].isGPTmp() && inst.args()[1].isFPTmp();
++    if (inst.kind.opcode == MoveDoubleTo64)
++        return inst.args()[0].isFPTmp() && inst.args()[1].isGPTmp();
++    return false;
++}
++
++bool canHoistStoreAcross(Inst& prev, Reg srcReg, int32_t myOffset)
++{
++    if (!isPureRegALUOrFPU(prev) && !isOtherRedZoneStore(prev, myOffset))
++        return false;
++    bool clobbers = false;
++    prev.forEach<Tmp>([&](Tmp& tmp, Arg::Role role, Bank, Width) {
++        if (Arg::isAnyDef(role) && tmp.reg() == srcReg)
++            clobbers = true;
++    });
++    return !clobbers;
++}
++
++bool canSinkLoadAcross(Inst& next, Reg dstReg, int32_t myOffset)
++{
++    if (!isPureRegALUOrFPU(next) && !isSafeMemoryLoad(next, myOffset) && !isOtherRedZoneStore(next, myOffset) && !isRegToRegCrossing(next))
++        return false;
++    bool conflicts = false;
++    next.forEach<Tmp>([&](Tmp& tmp, Arg::Role, Bank, Width) {
++        if (tmp.reg() == dstReg)
++            conflicts = true;
++    });
++    return !conflicts;
++}
++
++void scheduleE6500Crossings(Code& code)
++{
++    PhaseScope phaseScope(code, "scheduleE6500Crossings"_s);
++    Tmp sp(CCallHelpers::stackPointerRegister);
++
++    for (BasicBlock* block : code) {
++        if (block->size() < 2)
++            continue;
++        unsigned slotIndex = 0;
++        for (unsigned i = 0; i + 1 < block->size(); ++i) {
++            Inst& inst = block->at(i);
++            bool isGPRToFPR = inst.kind.opcode == Move64ToDouble
++                && inst.args().size() == 2
++                && inst.args()[0].isGPTmp()
++                && inst.args()[1].isFPTmp();
++            bool isFPRToGPR = inst.kind.opcode == MoveDoubleTo64
++                && inst.args().size() == 2
++                && inst.args()[0].isFPTmp()
++                && inst.args()[1].isGPTmp();
++            if (!isGPRToFPR && !isFPRToGPR)
++                continue;
++
++            int32_t myOffset = -80 - 8 * static_cast<int32_t>(slotIndex & 7);
++            Arg slot = Arg::addr(sp, myOffset);
++
++            Tmp srcTmp = inst.args()[0].tmp();
++            Tmp dstTmp = inst.args()[1].tmp();
++            Reg srcReg = srcTmp.reg();
++            Reg dstReg = dstTmp.reg();
++            Value* origin = inst.origin;
++
++            unsigned storePos = i;
++            while (storePos > 0 && canHoistStoreAcross(block->at(storePos - 1), srcReg, myOffset))
++                --storePos;
++
++            unsigned loadPos = i;
++            while (loadPos + 1 < block->size() - 1 && canSinkLoadAcross(block->at(loadPos + 1), dstReg, myOffset))
++                ++loadPos;
++
++            if (storePos == i && loadPos == i)
++                continue;
++
++            ++slotIndex;
++            Inst storeInst(isGPRToFPR ? Move : MoveDouble, origin, srcTmp, slot);
++            Inst loadInst(isGPRToFPR ? MoveDouble : Move, origin, slot, dstTmp);
++
++            for (unsigned k = i; k < loadPos; ++k)
++                block->at(k) = block->at(k + 1);
++            block->at(loadPos) = loadInst;
++            block->insts().insert(storePos, storeInst);
++        }
++    }
++}
++
++} // anonymous namespace
++#endif
++
+ void prepareForGeneration(Code& code)
+ {
+     CompilerTimingScope timingScope("Total Air"_s, "prepareForGeneration"_s);
+@@ -164,6 +399,9 @@
+     if (Options::useAirOptimizePairedLoadStore())
+         optimizePairedLoadStore(code);
+ #endif
++#if CPU(PPC64_E6500)
++    scheduleE6500Crossings(code);
++#endif
+ 
+     // This sorts the basic blocks in Code to achieve an ordering that maximizes the likelihood that a high
+     // frequency successor is also the fall-through target.
+@@ -186,6 +424,13 @@
  
  #if !CPU(ARM)
      DisallowMacroScratchRegisterUsage disallowScratch(jit);
@@ -17984,7 +18325,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirGene
      // And now, we generate code.
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp b/Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp
 --- a/Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp	2026-07-27 09:40:28.312405300 -0600
-+++ b/Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp	2026-11-12 20:50:01.490347598 -0600
++++ b/Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp	2026-11-13 12:13:03.061551500 -0600
 @@ -29,6 +29,7 @@
  #if ENABLE(B3_JIT)
  
@@ -18028,7 +18369,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirHand
 +    // ARM64 those small procedures have no callee-save area; giving every Air
 +    // procedure on this target one invalidates it. Air's own epilogue
 +    // (AirCode.cpp emitEpilogue) does emitRestore first and is correct.
-+    if (isPPC64()) {
++    if (isPPC64() && code.usesDefaultPrologueGenerator()) {
 +        RegisterSet macroScratch = RegisterSet::macroClobberedGPRs();
 +        macroScratch.filter(RegisterSet::calleeSaveRegisters());
 +        usedCalleeSaves.merge(macroScratch);
@@ -18126,7 +18467,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirLowe
                      case Arg::CallArg:
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirOpcode.opcodes b/Source/JavaScriptCore/b3/air/AirOpcode.opcodes
 --- a/Source/JavaScriptCore/b3/air/AirOpcode.opcodes	2026-07-27 09:40:28.316405300 -0600
-+++ b/Source/JavaScriptCore/b3/air/AirOpcode.opcodes	2026-11-12 20:50:01.490533291 -0600
++++ b/Source/JavaScriptCore/b3/air/AirOpcode.opcodes	2026-11-12 23:27:14.622672756 -0600
 @@ -139,7 +139,7 @@
      Tmp, Addr
      Tmp, Index
@@ -18596,7 +18937,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirOpco
      Tmp, Tmp
      Addr, Tmp as loadVector
      Index, Tmp as loadVector
-@@ -857,10 +906,10 @@
+@@ -857,12 +906,12 @@
      Tmp, Index as storeVector
      FPImm128, Tmp as move128ToVector
  
@@ -18607,8 +18948,11 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/b3/air/AirOpco
 -64: Move64ToDouble U:G:64, D:F:64
 +64 ppc64: Move64ToDouble U:G:64, D:F:64
      Tmp, Tmp
-     x86: Addr, Tmp as loadDouble
+-    x86: Addr, Tmp as loadDouble
++    x86 ppc64: Addr, Tmp as loadDouble
      Index, Tmp as loadDouble
+ 
+ 32: Move64ToDouble U:G:32, U:G:32, D:F:64
 @@ -876,7 +925,7 @@
      x86: Addr, Tmp as loadFloat
      Index, Tmp as loadFloat
@@ -21175,7 +21519,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGOperati
      }
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT64.cpp b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT64.cpp
 --- a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT64.cpp	2026-07-27 09:40:28.427405000 -0600
-+++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT64.cpp	2026-11-12 20:50:01.499033052 -0600
++++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT64.cpp	2026-11-12 23:27:07.867575403 -0600
 @@ -103,7 +103,7 @@
              m_gprs.retain(gpr, virtualRegister, SpillOrderSpilled);
              switch (spillFormat) {
@@ -21358,7 +21702,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
                      byteSwap64(t3);
                      isLittleEndian.link(this);
                  }
-@@ -8972,6 +8998,24 @@
+@@ -8972,6 +8998,23 @@
      doneCase.link(this);
  }
  
@@ -21369,8 +21713,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
 +void SpeculativeJIT::unboxRealNumberDoubleInGPR(Node* node, GPRReg boxedGPR, FPRReg resultFPR)
 +{
 +    add64(GPRInfo::numberTagRegister, boxedGPR);
-+    move64ToDouble(boxedGPR, resultFPR);
-+    auto doneCase = branchIfNotNaN(resultFPR);
++    auto doneCase = move64ToDoubleAndBranchIfRealNumber(boxedGPR, resultFPR);
 +
 +    sub64(GPRInfo::numberTagRegister, boxedGPR); // the boxed value again
 +    speculationCheck(BadType, JSValueRegs { }, node, branchIfNotInt32(boxedGPR));
@@ -21383,7 +21726,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  void SpeculativeJIT::boxDoubleAsDouble(FPRReg inputFPR, FPRReg resultFPR)
  {
      ASSERT(inputFPR != resultFPR);
-@@ -9046,7 +9090,7 @@
+@@ -9046,7 +9089,7 @@
  
      // Fast path: iterate to find next non-deleted entry.
      move(currentEntryGPR, newEntryGPR);
@@ -21392,7 +21735,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
      add32(TrustedImm32(hashTableStartIndex), scratchGPR1);
      if (entrySize == 3) {
          lshift32(newEntryGPR, TrustedImm32(1), scratchGPR2);
-@@ -9698,11 +9742,11 @@
+@@ -9698,11 +9741,11 @@
              ASSERT(isFloat(type));
              switch (type) {
              case TypeFloat32:
@@ -21406,7 +21749,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
                  break;
              default:
                  RELEASE_ASSERT_NOT_REACHED();
-@@ -9921,10 +9965,10 @@
+@@ -9921,10 +9964,10 @@
                          store8(valueGPR, BaseIndex(scratch2GPR, indexGPR, TimesOne));
                          break;
                      case 2:
@@ -21419,7 +21762,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
                          break;
                      default:
                          RELEASE_ASSERT_NOT_REACHED();
-@@ -9938,10 +9982,10 @@
+@@ -9938,10 +9981,10 @@
              switch (type) {
              case TypeFloat32:
                  convertDoubleToFloat(doubleValueFPR, floatScratchFPR);
@@ -21434,7 +21777,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
                  RELEASE_ASSERT_NOT_REACHED();
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
 --- a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp	2026-09-17 15:06:42.146497200 -0600
-+++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp	2026-11-12 20:50:01.500564707 -0600
++++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp	2026-11-12 23:27:09.765602754 -0600
 @@ -248,6 +248,11 @@
  
  #if CPU(X86_64)
@@ -21456,7 +21799,31 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  #else
          move(GPRInfo::argumentGPR1, linkRegister);
          untagPtr(NoPtrTag, linkRegister);
-@@ -3546,12 +3553,12 @@
+@@ -3220,15 +3227,20 @@
+         JSValueRegs op1Regs = op1.jsValueRegs();
+         FPRReg resultFPR = result.fpr();
+         
+-#if USE(JSVALUE64)
++#if CPU(PPC64_E6500)
++        GPRTemporary temp(this);
++        GPRReg tempGPR = temp.gpr();
++        add64(GPRInfo::numberTagRegister, op1Regs.gpr(), tempGPR);
++        Jump done = move64ToDoubleAndBranchIfRealNumber(tempGPR, resultFPR);
++#elif USE(JSVALUE64)
+         GPRTemporary temp(this);
+         GPRReg tempGPR = temp.gpr();
+         unboxDoubleWithoutAssertions(op1Regs.gpr(), tempGPR, resultFPR);
++        Jump done = branchIfNotNaN(resultFPR);
+ #else
+         unboxDouble(op1Regs.tagGPR(), op1Regs.payloadGPR(), resultFPR);
+-#endif
+-        
+         Jump done = branchIfNotNaN(resultFPR);
++#endif
+         
+         DFG_TYPE_CHECK(
+             op1Regs, node->child1(), SpecBytecodeRealNumber, branchIfNotInt32(op1Regs));
+@@ -3546,12 +3558,12 @@
          break;
      case 2:
          if (JSC::isSigned(type))
@@ -21472,7 +21839,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          break;
      default:
          CRASH();
-@@ -3891,10 +3898,10 @@
+@@ -3891,10 +3903,10 @@
          store8(value.gpr(), BaseIndex(storageReg, propertyReg, TimesOne));
          break;
      case 2:
@@ -21485,7 +21852,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          break;
      default:
          CRASH();
-@@ -3976,11 +3983,11 @@
+@@ -3976,11 +3988,11 @@
          convertFloat16ToDouble(resultReg, resultReg);
          break;
      case 4:
@@ -21499,7 +21866,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          break;
      }
      default:
-@@ -4036,11 +4043,11 @@
+@@ -4036,11 +4048,11 @@
      }
      case 4: {
          convertDoubleToFloat(valueFPR, scratchFPR);
@@ -21513,7 +21880,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          break;
      default:
          RELEASE_ASSERT_NOT_REACHED();
-@@ -6194,7 +6201,7 @@
+@@ -6194,7 +6206,7 @@
          
          done.link(this);
          strictInt32Result(eax.gpr(), node);
@@ -21522,7 +21889,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          SpeculateInt32Operand op1(this, node->child1());
          SpeculateInt32Operand op2(this, node->child2());
          GPRReg op1GPR = op1.gpr();
-@@ -6214,7 +6221,12 @@
+@@ -6214,7 +6226,12 @@
              speculationCheck(ExitKind::Overflow, JSValueRegs(), nullptr, branchTest32(Zero, op2GPR));
  
          // Note that it is fine that sdiv with 0-divisor. The resulted value is zero (no trap).
@@ -21535,7 +21902,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
          // Check that there was no remainder. If there had been, then we'd be obligated to
          // produce a double result instead.
-@@ -6528,7 +6540,7 @@
+@@ -6528,7 +6545,7 @@
          done.link(this);
          strictInt32Result(edx.gpr(), node);
  
@@ -21544,7 +21911,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          GPRTemporary quotientThenRemainder(this);
          GPRReg dividendGPR = op1.gpr();
          GPRReg divisorGPR = op2.gpr();
-@@ -6633,7 +6645,7 @@
+@@ -6633,7 +6650,7 @@
              unlock(op2TempGPR);
  
          strictInt52Result(X86Registers::edx, node);
@@ -21553,7 +21920,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          GPRTemporary quotient(this);
          GPRTemporary result(this);
  
-@@ -6674,7 +6686,7 @@
+@@ -6674,7 +6691,7 @@
  #endif // USE(JSVALUE64)
  
      case DoubleRepUse: {
@@ -21562,7 +21929,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          SpeculateDoubleOperand op1(this, node->child1());
          SpeculateDoubleOperand op2(this, node->child2());
          FPRTemporary scratch(this);
-@@ -6699,9 +6711,12 @@
+@@ -6699,9 +6716,12 @@
          // (fcvtzs + scvtf).
  
          auto emitInt32Check = [&](FPRReg inputFPR) {
@@ -21576,7 +21943,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
                  truncateDoubleToInt32(inputFPR, tempGPR);
                  convertInt32ToDouble(tempGPR, scratchFPR);
              }
-@@ -6907,7 +6922,7 @@
+@@ -6907,7 +6927,7 @@
  
              move(op1GPR, resultGPR);
  
@@ -21585,7 +21952,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
              moveConditionally32(node->op() == ArithMin ? GreaterThan : LessThan, resultGPR, op2GPR, op2GPR, resultGPR);
  #else
              auto resultLess = branch32(node->op() == ArithMin ? LessThan : GreaterThan, resultGPR, op2GPR);
-@@ -6930,7 +6945,7 @@
+@@ -6930,7 +6950,7 @@
          for (unsigned index = 1; index < node->numChildren(); ++index) {
              SpeculateStrictInt32Operand op2(this, m_graph.child(node, index));
              GPRReg op2GPR = op2.gpr();
@@ -21594,7 +21961,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
              moveConditionally32(node->op() == ArithMin ? GreaterThan : LessThan, resultGPR, op2GPR, op2GPR, resultGPR);
  #else
              auto resultLess = branch32(node->op() == ArithMin ? LessThan : GreaterThan, resultGPR, op2GPR);
-@@ -9648,7 +9663,7 @@
+@@ -9648,7 +9668,7 @@
          zeroExtend32ToWord(lengthGPR, lengthGPR);
  
          // Load deletedEntryCount and check it's 0.
@@ -21603,7 +21970,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          slowPath.append(branchTest32(NonZero, scratch2GPR));
  
          // Guard aliveEntryCount <= MAX_STORAGE_VECTOR_LENGTH.
-@@ -9669,7 +9684,7 @@
+@@ -9669,7 +9689,7 @@
          // Reload storage and recompute source base pointer (scratches were clobbered by allocation).
          loadPtr(Address(argument, JSSet::offsetOfStorage()), scratch1GPR);
          addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), scratch1GPR);
@@ -21612,7 +21979,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          add32(TrustedImm32(Helper::hashTableStartIndex()), scratch2GPR);
          // scratch1GPR += dataTableStartIndex * sizeof(EncodedJSValue)
          lshiftPtr(TrustedImm32(3), scratch2GPR);
-@@ -13854,8 +13869,15 @@
+@@ -13854,8 +13874,15 @@
          GPRReg scratch2GPR = scratch2.gpr();
          FPRReg resultFPR = result.fpr();
  
@@ -21628,7 +21995,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          doubleResult(resultFPR, node);
          return;
      }
-@@ -13874,6 +13896,9 @@
+@@ -13874,6 +13901,9 @@
          SpeculateDoubleOperand value(this, node->child2());
          FPRTemporary scratch1(this);
          FPRTemporary result(this);
@@ -21638,7 +22005,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
          FPRReg valueFPR = value.fpr();
          FPRReg scratch1FPR = scratch1.fpr();
-@@ -13884,8 +13909,15 @@
+@@ -13884,8 +13914,15 @@
          else
              moveDouble(valueFPR, scratch1FPR);
  
@@ -21654,7 +22021,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          noResult(node);
          return;
      }
-@@ -13935,8 +13967,15 @@
+@@ -13935,8 +13972,15 @@
          GPRReg scratch2GPR = scratch2.gpr();
          FPRReg resultFPR = result.fpr();
  
@@ -21670,7 +22037,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          doubleResult(resultFPR, node);
          return;
      }
-@@ -13960,6 +13999,9 @@
+@@ -13960,6 +14004,9 @@
          SpeculateDoubleOperand value(this, node->child2());
          FPRTemporary scratch1(this);
          FPRTemporary result(this);
@@ -21680,7 +22047,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
          GPRReg baseGPR = base.gpr();
          FPRReg valueFPR = value.fpr();
-@@ -13971,8 +14013,15 @@
+@@ -13971,8 +14018,15 @@
          else
              moveDouble(valueFPR, scratch1FPR);
  
@@ -21696,7 +22063,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          noResult(node);
          return;
      }
-@@ -14995,13 +15044,13 @@
+@@ -14995,13 +15049,13 @@
          static_assert(JSMap::Helper::EntrySize == 3);
          lshift32(entryGPR, TrustedImm32(1), scratchGPR2);
          add32(entryGPR, scratchGPR2);
@@ -21712,7 +22079,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          add32(scratchGPR1, scratchGPR2);
          add32(TrustedImm32(JSSet::Helper::hashTableStartIndex() - JSSet::Helper::EntrySize), scratchGPR2);
      }
-@@ -15027,7 +15076,7 @@
+@@ -15027,7 +15081,7 @@
      static_assert(JSMap::Helper::EntrySize == 3);
      lshift32(entryGPR, TrustedImm32(1), scratchGPR2);
      add32(entryGPR, scratchGPR2);
@@ -21721,7 +22088,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
      add32(scratchGPR1, scratchGPR2);
      add32(TrustedImm32(JSMap::Helper::hashTableStartIndex() - JSMap::Helper::EntrySize + /* value offset */ 1), scratchGPR2);
  
-@@ -15386,8 +15435,15 @@
+@@ -15386,8 +15440,15 @@
          GPRReg scratch2GPR = scratch2.gpr();
          FPRReg resultFPR = result.fpr();
  
@@ -21737,7 +22104,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          doubleResult(resultFPR, node);
          return;
      }
-@@ -15413,6 +15469,9 @@
+@@ -15413,6 +15474,9 @@
          SpeculateDoubleOperand value(this, node->child3());
          FPRTemporary scratch1(this);
          FPRTemporary result(this);
@@ -21747,7 +22114,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
          GPRReg storageGPR = storage.gpr();
          FPRReg valueFPR = value.fpr();
-@@ -15426,8 +15485,15 @@
+@@ -15426,8 +15490,15 @@
          else
              moveDouble(valueFPR, scratch1FPR);
  
@@ -21763,7 +22130,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
          noResult(node);
          return;
      }
-@@ -15599,14 +15665,14 @@
+@@ -15599,14 +15670,14 @@
  void SpeculativeJIT::compileGetCallee(Node* node)
  {
      GPRTemporary result(this);
@@ -21780,7 +22147,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
      noResult(node);
  }
  
-@@ -16735,7 +16801,7 @@
+@@ -16735,7 +16806,7 @@
      move(TrustedImm32(0), resultGPR);
      auto nullCase = branchTestPtr(Zero, storageGPR);
      // offsetOfAliveEntryCount() is the same for both JSSet::Helper and JSMap::Helper.
@@ -21789,7 +22156,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
      nullCase.link(this);
      strictInt32Result(resultGPR, node);
-@@ -17805,6 +17871,22 @@
+@@ -17805,6 +17876,22 @@
      orPtr(TrustedImmPtr(JSString::isRopeInPointer), scratchGPR);
      storePtr(scratchGPR, Address(resultGPR, JSRopeString::offsetOfFiber0()));
  
@@ -21812,7 +22179,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  #if CPU(ARM64)
      orLeftShift64(allocatorGPR, opGPRs[1], TrustedImm32(32), scratchGPR);
  #else
-@@ -17828,6 +17910,7 @@
+@@ -17828,6 +17915,7 @@
          storePtr(scratchGPR, Address(resultGPR, JSRopeString::offsetOfFiber2()));
  #endif
      }
@@ -21820,7 +22187,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/dfg/DFGSpecula
  
      auto isNonEmptyString = branchTest32(NonZero, allocatorGPR);
  
-@@ -18358,12 +18441,23 @@
+@@ -18358,12 +18446,23 @@
          subPtr(TrustedImm32(searchLength), implGPR);
      }
  
@@ -21997,8 +22364,47 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLCompile
              jit.untagPtr(NoPtrTag, CCallHelpers::linkRegister);
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
 --- a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp	2026-09-17 15:06:42.151497400 -0600
-+++ b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp	2026-11-12 20:50:01.503658653 -0600
-@@ -2358,6 +2358,39 @@
++++ b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp	2026-11-13 12:19:51.259127499 -0600
+@@ -2203,11 +2203,37 @@
+         case RealNumberUse: {
+             LValue value = lowJSValue(m_node->child1(), ManualOperandSpeculation);
+ 
+-            LValue doubleValue = unboxDouble(value);
++            if (!m_interpreter.needsTypeCheck(m_node->child1(), SpecDoubleReal)) {
++                setDouble(unboxDouble(value));
++                return;
++            }
+ 
+             LBasicBlock intCase = m_out.newBlock();
+             LBasicBlock continuation = m_out.newBlock();
+ 
++            if constexpr (!boxedDoublesLiveInFPRs) {
++                LValue unboxedBits = m_out.add(value, m_numberTag);
++                LValue isRealDouble = m_out.belowOrEqual(
++                    m_out.bitAnd(unboxedBits, m_out.constInt64(0x7fffffffffffffffLL)),
++                    m_out.constInt64(0x7ff0000000000000LL));
++                ValueFromBlock fastResult = m_out.anchor(m_out.bitCast(unboxedBits, Double));
++                m_out.branch(isRealDouble, usually(continuation), rarely(intCase));
++
++                LBasicBlock lastNext = m_out.appendTo(intCase, continuation);
++                FTL_TYPE_CHECK(
++                    jsValueValue(value), m_node->child1(), SpecBytecodeRealNumber,
++                    isNotInt32(value, provenType(m_node->child1()) & ~SpecDoubleReal));
++                ValueFromBlock slowResult = m_out.anchor(m_out.intToDouble(unboxInt32(value)));
++                m_out.jump(continuation);
++
++                m_out.appendTo(continuation, lastNext);
++
++                setDouble(m_out.phi(Double, fastResult, slowResult));
++                return;
++            }
++
++            LValue doubleValue = unboxDouble(value);
++
+             ValueFromBlock fastResult = m_out.anchor(doubleValue);
+             m_out.branch(m_out.doubleEqual(doubleValue, doubleValue), usually(continuation), rarely(intCase));
+ 
+@@ -2358,6 +2384,39 @@
          return result;
      }
  
@@ -22038,41 +22444,45 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
      LValue tryDoubleToInt32AsDouble(LValue value)
      {
  #if CPU(ARM64)
-@@ -2403,12 +2436,30 @@
+@@ -2403,9 +2462,36 @@
  
          LBasicBlock lastNext = m_out.insertNewBlocksBefore(intCase);
  
--        LValue doubleValue = unboxDoubleAsDouble(boxed);
-+        LValue doubleValue;
-+        LValue isRealDouble;
 +        if (boxed->type() == Int64) {
 +            // Decide in the GPR, on the unboxed bits u, instead of with fcmpu on the
 +            // FPR: the FPR copy arrives through a store and a load-hit-store reload
 +            // (~12 cycles on e6500), and fcmpu would hold the branch -- and the
-+            // only FPU -- behind it. u is a non-NaN double exactly when
-+            // (u & ~sign) <= +inf's bits. A boxed int32, cell or other immediate
-+            // unboxes to bits above 0x7ffc'0000'0000'0000 once the sign is cleared, so it
-+            // takes the slow path just as its NaN-looking FPR value did.
-+            LValue unboxedBits;
-+            doubleValue = unboxDouble(boxed, &unboxedBits);
-+            isRealDouble = m_out.belowOrEqual(
++            // only FPU -- behind it. Deferring the Int64->Double bitCast until
++            // `continuation` keeps the Move64ToDouble in the same basic block as
++            // subsequent loads/arithmetic so Air can separate its std and lfd across
++            // the next property load and unboxing sequence.
++            LValue unboxedBits = m_out.add(boxed, m_numberTag);
++            LValue isRealDouble = m_out.belowOrEqual(
 +                m_out.bitAnd(unboxedBits, m_out.constInt64(0x7fffffffffffffffLL)),
 +                m_out.constInt64(0x7ff0000000000000LL));
-+        } else {
-+            doubleValue = unboxDoubleAsDouble(boxed);
-+            isRealDouble = m_out.doubleEqual(doubleValue, doubleValue);
++            ValueFromBlock fastBits = m_out.anchor(unboxedBits);
++            m_out.branch(isRealDouble, usually(continuation), rarely(intCase));
++
++            m_out.appendTo(intCase, continuation);
++            speculate(BadType, noValue(), node, isNotInt32(boxed));
++            ValueFromBlock slowBits = m_out.anchor(
++                m_out.bitCast(m_out.intToDouble(unboxInt32(boxed)), Int64));
++            m_out.jump(continuation);
++
++            m_out.appendTo(continuation, lastNext);
++
++            return m_out.bitCast(m_out.phi(Int64, fastBits, slowBits), Double);
 +        }
++
+         LValue doubleValue = unboxDoubleAsDouble(boxed);
++        LValue isRealDouble = m_out.doubleEqual(doubleValue, doubleValue);
          ValueFromBlock fastResult = m_out.anchor(doubleValue);
 -        m_out.branch(m_out.doubleEqual(doubleValue, doubleValue), usually(continuation), rarely(intCase));
 +        m_out.branch(isRealDouble, usually(continuation), rarely(intCase));
  
          m_out.appendTo(intCase, continuation);
--        LValue boxedJSValue = m_out.bitCast(boxed, Int64);
-+        LValue boxedJSValue = boxed->type() == Int64 ? boxed : m_out.bitCast(boxed, Int64);
-         speculate(BadType, noValue(), node, isNotInt32(boxedJSValue));
-         ValueFromBlock slowResult = m_out.anchor(m_out.intToDouble(unboxInt32(boxedJSValue)));
-         m_out.jump(continuation);
-@@ -6133,9 +6184,13 @@
+         LValue boxedJSValue = m_out.bitCast(boxed, Int64);
+@@ -6133,9 +6219,13 @@
  
      void compileGetWebAssemblyInstanceExports()
      {
@@ -22086,7 +22496,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
      }
  
      LValue typedArrayLength(LValue base, bool acceptResizable, std::optional<TypedArrayType> typedArrayType, Edge edge = Edge())
-@@ -6801,9 +6856,9 @@
+@@ -6801,9 +6891,9 @@
                      case TypeFloat16:
                          return m_out.loadFloat16AsDouble(pointer);
                      case TypeFloat32:
@@ -22098,7 +22508,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                      default:
                          DFG_CRASH(m_graph, m_node, "Bad typed array type");
                      }
-@@ -7086,9 +7141,9 @@
+@@ -7086,9 +7176,9 @@
                      case TypeFloat16:
                          return m_out.loadFloat16AsDouble(pointer);
                      case TypeFloat32:
@@ -22110,7 +22520,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                      default:
                          DFG_CRASH(m_graph, m_node, "Bad typed array type");
                      }
-@@ -7652,14 +7707,8 @@
+@@ -7652,14 +7742,8 @@
                      case TypeFloat16:
                          m_out.storeDoubleAsFloat16(value, pointer);
                          break;
@@ -22126,7 +22536,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                          break;
                      }
                  };
-@@ -7855,14 +7904,8 @@
+@@ -7855,14 +7939,8 @@
                      case TypeFloat16:
                          m_out.storeDoubleAsFloat16(value, pointer);
                          break;
@@ -22142,7 +22552,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                          break;
                      }
                  };
-@@ -10886,7 +10929,7 @@
+@@ -10886,7 +10964,7 @@
              // Check deletedEntryCount == 0.
              m_out.appendTo(deletedCheck, sizeCheck);
              LValue length = unboxInt32(aliveEntryCountValue);
@@ -22151,7 +22561,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              m_out.branch(m_out.isZero32(deletedCount), usually(sizeCheck), rarely(slowPath));
  
              // Check length <= MAX_STORAGE_VECTOR_LENGTH.
-@@ -10906,7 +10949,7 @@
+@@ -10906,7 +10984,7 @@
              ValueFromBlock fastResult = m_out.anchor(fastAllocation);
  
              // Compute dataTableStartIndex = hashTableStartIndex + capacity.
@@ -22160,7 +22570,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              LValue dataTableStart = m_out.add(m_out.constInt32(Helper::hashTableStartIndex()), capacity);
  
              ValueFromBlock startIndex = m_out.anchor(m_out.constIntPtr(0));
-@@ -11835,13 +11878,7 @@
+@@ -11835,13 +11913,7 @@
                  m_out.bitOr(kids[0], m_out.constIntPtr(JSString::isRopeInPointer)),
                  m_out.bitAnd(m_out.constIntPtr(JSRopeString::is8BitInPointer), m_out.zeroExtPtr(flagsAndLength.flags))),
              result, m_heaps.JSRopeString_fiber0);
@@ -22175,7 +22585,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          mutatorFence();
          ValueFromBlock fastResult = m_out.anchor(result);
-@@ -12593,12 +12630,23 @@
+@@ -12593,12 +12665,23 @@
              ? data
              : m_out.add(data, m_out.zeroExtPtr(m_out.sub(length, m_out.constInt32(searchLength))));
  
@@ -22200,7 +22610,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              return value;
          };
          auto loadAt = [&](unsigned offset, unsigned width) -> LValue {
-@@ -12683,7 +12731,7 @@
+@@ -12683,7 +12766,7 @@
          LValue base = lowCell(m_node->child2());
          LValue storage = lowStorage(m_node->child1());
          if (m_node->hasDoubleResult()) {
@@ -22209,7 +22619,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              LValue value = unboxRealNumberDouble(boxed, m_node);
              ensureStillAliveHere(base);
              setDouble(value);
-@@ -12748,7 +12796,7 @@
+@@ -12748,7 +12831,7 @@
                  break;
  
              case GetByOffsetMethod::Constant:
@@ -22218,7 +22628,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                      result = m_out.constDouble(std::bit_cast<double>(JSValue::encode(method.constant()->value())));
                  else
                      result = m_out.constInt64(JSValue::encode(method.constant()->value()));
-@@ -12765,7 +12813,7 @@
+@@ -12765,7 +12848,7 @@
                      propertyBase = m_out.loadPtr(propertyBase, m_heaps.JSObject_butterfly);
  
                  if (m_node->hasDoubleResult())
@@ -22227,7 +22637,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
                  else
                      result = loadProperty(propertyBase, data.identifierNumber, method.offset());
                  break;
-@@ -12785,7 +12833,7 @@
+@@ -12785,7 +12868,7 @@
          ensureStillAliveHere(base);
  
          if (m_node->hasDoubleResult())
@@ -22236,7 +22646,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          else
              setJSValue(m_out.phi(Int64, results));
      }
-@@ -12798,7 +12846,7 @@
+@@ -12798,7 +12881,7 @@
              LValue value = lowDouble(m_node->child3());
              if (abstractValue(m_node->child3()).couldBeType(SpecDoubleImpureNaN))
                  value = m_out.purifyNaN(value);
@@ -22245,7 +22655,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              return;
          }
  
-@@ -12814,7 +12862,7 @@
+@@ -12814,7 +12897,7 @@
              value = lowDouble(m_node->child2());
              if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
                  value = m_out.purifyNaN(value);
@@ -22254,7 +22664,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          } else
              value = lowJSValue(m_node->child2());
  
-@@ -12864,7 +12912,7 @@
+@@ -12864,7 +12947,7 @@
              }
  
              if (m_node->child2().useKind() == DoubleRepUse)
@@ -22263,7 +22673,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              else
                  storeProperty(value, storage, data.identifierNumber, variant.offset());
  
-@@ -13035,7 +13083,7 @@
+@@ -13035,7 +13118,7 @@
      void compileGetGlobalVariable()
      {
          if (m_node->hasDoubleResult()) {
@@ -22272,7 +22682,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              setDouble(unboxRealNumberDouble(boxed, m_node));
              return;
          }
-@@ -13049,7 +13097,7 @@
+@@ -13049,7 +13132,7 @@
              LValue value = lowDouble(m_node->child2());
              if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
                  value = m_out.purifyNaN(value);
@@ -22281,7 +22691,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              return;
          }
  
-@@ -13082,7 +13130,7 @@
+@@ -13082,7 +13165,7 @@
      void compileSetCallee()
      {
          auto callee = lowCell(m_node->child1());
@@ -22290,7 +22700,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
      }
  
      void compileGetArgumentCountIncludingThis()
-@@ -13132,7 +13180,7 @@
+@@ -13132,7 +13215,7 @@
      {
          LValue base = lowCell(m_node->child1());
          if (m_node->hasDoubleResult()) {
@@ -22299,7 +22709,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              setDouble(unboxRealNumberDouble(boxed, m_node));
              return;
          }
-@@ -13146,7 +13194,7 @@
+@@ -13146,7 +13229,7 @@
              LValue value = lowDouble(m_node->child2());
              if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
                  value = m_out.purifyNaN(value);
@@ -22308,7 +22718,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              return;
          }
  
-@@ -14966,6 +15014,7 @@
+@@ -14966,6 +15049,7 @@
  
      void compileCallWasm()
      {
@@ -22316,7 +22726,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          Node* node = m_node;
          WebAssemblyFunction* wasmFunction = node->castOperand<WebAssemblyFunction*>();
  
-@@ -15188,6 +15237,9 @@
+@@ -15188,6 +15272,9 @@
                  break;
              }
          }
@@ -22326,7 +22736,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
      }
  
      void compileCallCustomAccessorGetter()
-@@ -16450,7 +16502,7 @@
+@@ -16450,7 +16537,7 @@
          // Compute the bucketCount = Capacity and bucketIndex = hashTableStartIndex + (hash & bucketCount - 1).
          LBasicBlock lastNext = m_out.appendTo(indexSetUp, loopStart);
          LValue mapStorageData = toButterfly(mapStorage);
@@ -22335,7 +22745,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          LValue bucketIndex = m_out.add(m_out.constInt32(MapOrSet::Helper::hashTableStartIndex()), m_out.bitAnd(hash, m_out.sub(bucketCount, m_out.int32One)));
  
          // Get the entryKeyIndex JSValue.
-@@ -16766,7 +16818,7 @@
+@@ -16766,7 +16853,7 @@
  
          // Fast path: iterate through entries to find next non-deleted entry
          m_out.appendTo(fastPath, loop);
@@ -22344,7 +22754,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          LValue dataTableStartIndex = m_out.add(m_out.constInt32(isMapIterator ? JSMap::Helper::hashTableStartIndex() : JSSet::Helper::hashTableStartIndex()), bucketCount);
          LValue entrySize = m_out.constIntPtr(isMapIterator ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize);
  
-@@ -16825,7 +16877,7 @@
+@@ -16825,7 +16912,7 @@
          LValue entry = lowInt32(m_node->child2());
  
          LValue butterfly = toButterfly(storage);
@@ -22353,7 +22763,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          LValue multiplied;
          int32_t entrySize;
-@@ -16853,7 +16905,7 @@
+@@ -16853,7 +16940,7 @@
          LValue entry = lowInt32(m_node->child2());
  
          LValue butterfly = toButterfly(storage);
@@ -22362,7 +22772,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          static_assert(JSMap::Helper::EntrySize == 3);
          LValue multiplied = m_out.add(entry, m_out.shl(entry, m_out.constInt32(1)));
-@@ -19922,7 +19974,7 @@
+@@ -19922,7 +20009,7 @@
  
          m_out.storePtr(m_callFrame, packet, m_heaps.ShadowChicken_Packet_frame);
          m_out.storePtr(m_out.loadPtr(addressFor(VirtualRegister(0))), packet, m_heaps.ShadowChicken_Packet_callerFrame);
@@ -22371,7 +22781,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          m_out.storePtr(scope, packet, m_heaps.ShadowChicken_Packet_scope);
      }
  
-@@ -20713,8 +20765,7 @@
+@@ -20713,8 +20800,7 @@
          LValue rope = allocateCell(m_out.constIntPtr(allocator.localAllocator()), vm().stringStructure.get(), substringRopeSlowAlloc);
          LValue baseIs8BitFlag = m_out.bitAnd(m_out.load32(stringImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit()));
          m_out.storePtr(m_out.bitOr(m_out.constIntPtr(JSString::isRopeInPointer | JSRopeString::isSubstringInPointer), m_out.zeroExtPtr(baseIs8BitFlag)), rope, m_heaps.JSRopeString_fiber0);
@@ -22381,7 +22791,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
          mutatorFence();
          results.append(m_out.anchor(rope));
          m_out.jump(continuation);
-@@ -21399,8 +21450,18 @@
+@@ -21399,8 +21485,18 @@
          LBasicBlock littleEndianCase = m_out.newBlock();
          LBasicBlock continuation = m_out.newBlock();
  
@@ -22400,7 +22810,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          LBasicBlock lastNext = m_out.appendTo(bigEndianCase, littleEndianCase);
          LValue bigEndianValue = emitBigEndianCode();
-@@ -21430,6 +21491,11 @@
+@@ -21430,6 +21526,11 @@
              isLittleEndian = lowBoolean(m_node->child3());
  
          DataViewData data = m_node->dataViewData();
@@ -22412,7 +22822,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          LValue length = typedArrayLength(dataView, data.isResizable, TypeDataView, m_node->child1());
  
-@@ -21625,6 +21691,11 @@
+@@ -21625,6 +21726,11 @@
              isLittleEndian = lowBoolean(m_graph.varArgChild(m_node, 3));
  
          DataViewData data = m_node->dataViewData();
@@ -22424,7 +22834,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
  
          LValue length = typedArrayLength(dataView, data.isResizable, TypeDataView, m_graph.varArgChild(m_node, 0));
  
-@@ -22705,6 +22776,30 @@
+@@ -22705,6 +22811,30 @@
          return patchpoint;
      }
  
@@ -22455,7 +22865,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
      void storeStructure(LValue object, Structure* structure)
      {
          m_out.store32(m_out.constInt32(structure->id().bits()), object, m_heaps.JSCell_structureID);
-@@ -24059,14 +24154,130 @@
+@@ -24059,14 +24189,130 @@
              ));
      }
  
@@ -22586,6 +22996,31 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLLowerDF
              return m_out.load32(pointer);
          default:
              DFG_CRASH(m_graph, m_node, "Bad element size");
+@@ -26387,13 +26633,22 @@
+             return;
+ 
+         LValue value = lowJSValue(edge, ManualOperandSpeculation);
+-        LValue doubleValue = unboxDouble(value);
++        LValue isRealDouble;
++        if constexpr (!boxedDoublesLiveInFPRs) {
++            LValue unboxedBits = m_out.add(value, m_numberTag);
++            isRealDouble = m_out.belowOrEqual(
++                m_out.bitAnd(unboxedBits, m_out.constInt64(0x7fffffffffffffffLL)),
++                m_out.constInt64(0x7ff0000000000000LL));
++        } else {
++            LValue doubleValue = unboxDouble(value);
++            isRealDouble = m_out.doubleEqual(doubleValue, doubleValue);
++        }
+ 
+         LBasicBlock intOrNaNCase = m_out.newBlock();
+         LBasicBlock continuation = m_out.newBlock();
+ 
+         m_out.branch(
+-            m_out.doubleEqual(doubleValue, doubleValue),
++            isRealDouble,
+             usually(continuation), rarely(intOrNaNCase));
+ 
+         LBasicBlock lastNext = m_out.appendTo(intOrNaNCase, continuation);
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/ftl/FTLSlowPathCall.cpp b/Source/JavaScriptCore/ftl/FTLSlowPathCall.cpp
 --- a/Source/JavaScriptCore/ftl/FTLSlowPathCall.cpp	2026-07-27 09:40:28.474452000 -0600
 +++ b/Source/JavaScriptCore/ftl/FTLSlowPathCall.cpp	2026-11-12 20:50:01.505063082 -0600
@@ -38545,7 +38980,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/wasm/WasmTypeD
      mutable ThreadSafeLazyUniquePtr<const IPIntSharedBytecode> m_argumINTBytecode;
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/yarr/YarrJIT.cpp b/Source/JavaScriptCore/yarr/YarrJIT.cpp
 --- a/Source/JavaScriptCore/yarr/YarrJIT.cpp	2026-09-07 07:27:22.677157200 -0600
-+++ b/Source/JavaScriptCore/yarr/YarrJIT.cpp	2026-11-12 20:50:01.521775809 -0600
++++ b/Source/JavaScriptCore/yarr/YarrJIT.cpp	2026-11-13 11:53:44.239158277 -0600
 @@ -89,6 +89,12 @@
  
  // The thunk code assumes that we return the result to areCanonicallyEquivalentCharArgReg.
@@ -39003,6 +39438,15 @@ diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/yarr/YarrJIT.c
  #endif
  
      ASSERT(!pushCount);
+@@ -7710,7 +7884,7 @@
+ }
+ 
+ #if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
+-#if !(CPU(ARM64) || CPU(X86_64) || CPU(RISCV64))
++#if !(CPU(ARM64) || CPU(X86_64) || CPU(RISCV64) || CPU(PPC64))
+ #error "No support for inlined JIT'ing of RegExp.test for this CPU / OS combination."
+ #endif
+ 
 diff -ruN --no-dereference -x __pycache__ a/Source/JavaScriptCore/yarr/YarrJITRegisters.h b/Source/JavaScriptCore/yarr/YarrJITRegisters.h
 --- a/Source/JavaScriptCore/yarr/YarrJITRegisters.h	2026-07-27 09:40:28.850404500 -0600
 +++ b/Source/JavaScriptCore/yarr/YarrJITRegisters.h	2026-11-12 20:50:01.522321918 -0600
@@ -42982,8 +43426,8 @@ diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformCPU.h b/Sourc
  /* CPU(PPC64LE) - PowerPC 64-bit Little Endian */
 diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformEnable.h b/Source/WTF/wtf/PlatformEnable.h
 --- a/Source/WTF/wtf/PlatformEnable.h	2026-07-27 09:40:36.228392100 -0600
-+++ b/Source/WTF/wtf/PlatformEnable.h	2026-11-12 20:50:01.533317121 -0600
-@@ -739,6 +739,45 @@
++++ b/Source/WTF/wtf/PlatformEnable.h	2026-11-13 11:53:42.212130217 -0600
+@@ -739,6 +739,43 @@
  #define ENABLE_WEBASSEMBLY_BBQJIT 0
  #endif
  
@@ -43021,15 +43465,13 @@ diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformEnable.h b/So
 +   reported useBBQJIT=true, and emitted no wasm function code at all -- only
 +   the JS->Wasm IC and the two throw stubs -- with timings identical to
 +   IPInt's to within noise. */
-+#undef ENABLE_YARR_JIT_REGEXP_TEST_INLINE
-+#define ENABLE_YARR_JIT_REGEXP_TEST_INLINE 0
 +/* Leopard/ppc64 port: wasm is not forced on here; the cmake option decides. */
 +#endif
 +
  #if !defined(ENABLE_C_LOOP)
  #if ENABLE(JIT) || CPU(X86_64) || CPU(ARM64)
  #define ENABLE_C_LOOP 0
-@@ -748,7 +787,12 @@
+@@ -748,7 +785,12 @@
  #endif
  
  #if !defined(ENABLE_JUMP_ISLANDS) && ENABLE(JIT)
@@ -43043,7 +43485,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformEnable.h b/So
  #define ENABLE_JUMP_ISLANDS 1
  #endif
  #endif
-@@ -823,6 +867,28 @@
+@@ -823,6 +865,28 @@
  #define ENABLE_B3_JIT 1
  #endif
  
@@ -43072,14 +43514,14 @@ diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformEnable.h b/So
  #if CPU(ARM)
  #undef ENABLE_WEBASSEMBLY
  #define ENABLE_WEBASSEMBLY 0
-@@ -909,9 +975,14 @@
+@@ -909,9 +973,14 @@
  #define ENABLE_YARR_JIT_ALL_PARENS_EXPRESSIONS 1
  #define ENABLE_YARR_JIT_REGEXP_TEST_INLINE 1
  #endif
-+/* PPC64: parens, backreferences and unicode as on RISCV64. The DFG-inlined RegExp.test
-+   stays off (forced to 0 in the CPU(PPC64) block above). */
++/* PPC64: parens, backreferences, unicode and DFG-inlined RegExp.test as on RISCV64. */
 +#if ENABLE(YARR_JIT) && CPU(PPC64)
 +#define ENABLE_YARR_JIT_ALL_PARENS_EXPRESSIONS 1
++#define ENABLE_YARR_JIT_REGEXP_TEST_INLINE 1
 +#endif
  
  /* Enable JIT'ing Regular Expressions that have back references. */
@@ -43088,7 +43530,7 @@ diff -ruN --no-dereference -x __pycache__ a/Source/WTF/wtf/PlatformEnable.h b/So
  #define ENABLE_YARR_JIT_BACKREFERENCES 1
  #if CPU(ARM64) || CPU(X86_64)
  #define ENABLE_YARR_JIT_BACKREFERENCES_FOR_16BIT_EXPRS 1
-@@ -920,7 +991,7 @@
+@@ -920,7 +989,7 @@
  #endif
  #endif
  
