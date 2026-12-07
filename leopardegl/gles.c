@@ -239,6 +239,15 @@ static const struct { const char *es, *desktop; } k_extension_map[] = {
  * EXT_framebuffer_blit is on RadeonNI and on Apple's 10.5 NVIDIA/ATI drivers. */
 static const struct { const char *es, *desktop; } k_webgl_extension_map[] = {
     { "GL_NV_framebuffer_blit", "GL_EXT_framebuffer_blit" },
+    /* Depth textures (ES2 DEPTH_COMPONENT/UNSIGNED_SHORT|INT and DEPTH_STENCIL/UNSIGNED_INT_24_8 are the desktop
+     * ARB_depth_texture + EXT_packed_depth_stencil enums) and 32-bit depth renderbuffers (core since GL 1.4). ANGLE
+     * needs both, with OES_packed_depth_stencil, before it offers packed depth/stencil: without them a WebGL
+     * context asked for {stencil: true} got none and DEPTH_STENCIL attachments were incomplete. WebGL never uploads
+     * pixels into a depth texture, so client byte order does not come into it. */
+    { "GL_OES_depth_texture", "GL_ARB_depth_texture" },
+    { "GL_OES_depth32", "GL_ARB_depth_texture" },
+    /* A texture parameter and a limit, the same enums on both sides. */
+    { "GL_EXT_texture_filter_anisotropic", "GL_EXT_texture_filter_anisotropic" },
 };
 
 /* gl33 only: what a 4.x compatibility context adds, by ES name (plan 3.3). Held back: timer and occlusion
@@ -249,9 +258,6 @@ static const struct { const char *es, *desktop; int es3; } k_modern_extension_ma
     { "GL_OES_texture_half_float", "GL_ARB_texture_float", 0 },
     { "GL_OES_texture_float_linear", "GL_ARB_texture_float", 0 },
     { "GL_OES_texture_half_float_linear", "GL_ARB_texture_float", 0 },
-    { "GL_OES_depth_texture", "GL_ARB_depth_texture", 0 },
-    { "GL_EXT_texture_filter_anisotropic", "GL_EXT_texture_filter_anisotropic", 0 },
-    { "GL_EXT_texture_compression_s3tc", "GL_EXT_texture_compression_s3tc", 0 },
     { "GL_EXT_texture_compression_rgtc", "GL_ARB_texture_compression_rgtc", 1 },
     { "GL_EXT_texture_compression_bptc", "GL_ARB_texture_compression_bptc", 1 },
     { "GL_EXT_color_buffer_float", NULL, 1 },
@@ -263,6 +269,12 @@ static const struct { const char *es, *desktop; int es3; } k_modern_extension_ma
     { "GL_KHR_parallel_shader_compile", "GL_KHR_parallel_shader_compile", 0 },
 };
 #endif
+/* Not offered on any tier: GL_EXT_texture_compression_s3tc. The RadeonNI GL driver byte-swaps compressed blocks
+ * on upload as if they were 16-bit pixels (si_be_swap_box), so every DXT texture decodes with its RGB565
+ * endpoints swapped (green 0,255,0 reads back as 231,0,57; WebGL conformance s3tc-and-rgtc and 1.0.3
+ * webgl-compressed-texture-s3tc), and 2048x2048 cube faces fault in the same swap and take the web process
+ * down (compressed-texture-size-limit). Without the extension pages fall back to uncompressed or transcoded
+ * textures. Offer it again once the driver uploads compressed formats unswapped. */
 static char *g_extensions;           /* space separated, as glGetString(GL_EXTENSIONS) */
 static const char *g_extension_list[64];
 static int g_extension_count;
