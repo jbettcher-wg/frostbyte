@@ -1,5 +1,5 @@
 #!/bin/sh
-# Configure WPE WebKit 2.54.1 (+ Leopard JSC port) for FrostByte, ppc64 Mac OS X 10.5.
+# Configure WPE WebKit 2.54.4 (+ Leopard JSC port) for FrostByte, ppc64 Mac OS X 10.5.
 #   [WPE_SRC_DIR=<src>] [WPE_BUILD_DIR=<dir>] toolchain/configure-wpe.sh [extra cmake args]   (default build/wpe-254)
 # Tier "soft" first: no WebGL/GL compositing requirement, no GStreamer, no Linux graphics stack.
 # JS tiers: LLInt + Baseline + DFG + FTL (2026-11-09: the FTL is correct on BE after the B3 spill-slot fixes, all
@@ -7,7 +7,7 @@
 set -e
 S="$(cd "$(dirname "$0")/.." && pwd)"
 . "$S/toolchain/wpe-env.sh"
-SRC="${WPE_SRC_DIR:-$LEOPARD_BUILD/src/wpewebkit-2.54.1}"
+SRC="${WPE_SRC_DIR:-$LEOPARD_BUILD/src/wpewebkit-2.54.4}"
 # LEOPARD_TARGET (toolchain/target.sh, via wpe-env.sh): t4240 -> build/wpe-254, g5 -> build/wpe-254-g5, ...
 B="${WPE_BUILD_DIR:-$LEOPARD_BUILD/wpe-254$LEOPARD_SUFFIX}"
 # Non-default targets are packaged as a self-contained FrostByte.app (tools/package-app.py), whose

@@ -58,7 +58,7 @@ fi
 ok "gperf $("$H/bin/gperf" --version | head -1 | awk '{print $NF}')"
 
 # ---- unifdef (from the WebKit tree the fetch stage unpacked) ----
-u="$LEOPARD_BUILD/src/wpewebkit-2.54.1/Source/ThirdParty/unifdef"
+u="$LEOPARD_BUILD/src/wpewebkit-2.54.4/Source/ThirdParty/unifdef"
 [ -f "$u/unifdef.c" ] || die "no WebKit source tree yet: run ./build.sh fetch first"
 s=$(sha256_file "$u/unifdef.c")
 if ! stamp_ok unifdef "$s"; then

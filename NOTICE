@@ -18,7 +18,7 @@ versions (relink by rebuilding them with this repository's scripts).
 
 Component                    Version      Licence                                  Licence file in the source
 ---------------------------  -----------  ---------------------------------------  --------------------------
-WPE WebKit (WebCore, WebKit, 2.54.1       GNU LGPL 2 and 2.1 (WebCore, WebKit,     Source/WebCore/LICENSE-LGPL-2.1,
+WPE WebKit (WebCore, WebKit, 2.54.4       GNU LGPL 2 and 2.1 (WebCore, WebKit,     Source/WebCore/LICENSE-LGPL-2.1,
   JavaScriptCore, WTF)                    JavaScriptCore), BSD 2-clause and        Source/WebCore/LICENSE-APPLE,
                                           3-clause (much of JavaScriptCore, WTF,   Source/JavaScriptCore/COPYING.LIB,
                                           WebCore)                                 per-file headers

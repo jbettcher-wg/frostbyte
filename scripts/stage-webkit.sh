@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage "webkit": configure, build and install WPE WebKit 2.54.1 (patched) into the stage.
+# Stage "webkit": configure, build and install WPE WebKit 2.54.4 (patched) into the stage.
 #   scripts/stage-webkit.sh [--configure-only] [extra cmake args...]
 #
 # Configure: toolchain/configure-wpe.sh into $LEOPARD_BUILD/wpe-254<suffix>, re-run when the
@@ -12,7 +12,7 @@ set -euo pipefail
 
 configure_only=0
 if [ "${1:-}" = --configure-only ]; then configure_only=1; shift; fi
-SRC="$LEOPARD_BUILD/src/wpewebkit-2.54.1"
+SRC="$LEOPARD_BUILD/src/wpewebkit-2.54.4"
 B="${WPE_BUILD_DIR:-$LEOPARD_BUILD/wpe-254$LEOPARD_SUFFIX}"
 export WPE_SRC_DIR="$SRC" WPE_BUILD_DIR="$B"
 [ -f "$SRC/.frostbyte-stamp" ] || die "no patched WebKit tree: run ./build.sh fetch"

@@ -97,9 +97,9 @@ def main(argv):
         for f in files:
             shutil.copy(f, os.path.join(out, name, os.path.basename(f)))
         done.add(name)
-    wk = os.path.join(BUILD, "src", "wpewebkit-2.54.1")
+    wk = os.path.join(BUILD, "src", "wpewebkit-2.54.4")
     if os.path.isdir(wk):
-        d = os.path.join(out, "wpewebkit-2.54.1")
+        d = os.path.join(out, "wpewebkit-2.54.4")
         os.makedirs(d, exist_ok=True)
         for dirpath, dirs, files in os.walk(os.path.join(wk, "Source")):
             for n in files:
@@ -109,11 +109,11 @@ def main(argv):
                     shutil.copy(p, os.path.join(d, rel.replace("/", "_")))
         shutil.copy(os.path.join(wk, "Source/ThirdParty/xdgmime/README"), os.path.join(d, "ThirdParty_xdgmime_README"))
     else:
-        wka = os.path.join(DL, "wpe", "wpewebkit-2.54.1.tar.xz")
+        wka = os.path.join(DL, "wpe", "wpewebkit-2.54.4.tar.xz")
         if not os.path.isfile(wka):
-            missing.append("wpewebkit-2.54.1")
+            missing.append("wpewebkit-2.54.4")
         else:
-            d = os.path.join(out, "wpewebkit-2.54.1")
+            d = os.path.join(out, "wpewebkit-2.54.4")
             os.makedirs(d, exist_ok=True)
             with tarfile.open(wka) as t:
                 for m in t:

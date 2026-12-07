@@ -1,7 +1,7 @@
 NetworkResourceLoader: a cached redirect continues with this load's request, not the stored one
 
-Applies to WebKitGTK and WPE WebKit 2.54.1 (patch -p1); already part of
-leopard-darwin9-wpe-2.54.1-full.patch, so ./build.sh fetch does not apply this file.
+Applies to WebKitGTK and WPE WebKit 2.54.4 (patch -p1); already part of
+leopard-darwin9-wpe-2.54.4-full.patch, so ./build.sh fetch does not apply this file.
 
 A disk-cached redirect was replayed with the request stored in the cache entry. The entry's key
 has no requester or destination, so the stored request can come from another kind of load of
@@ -17,7 +17,7 @@ only the destination URL from the cache.
 diff -ruN --no-dereference -x __pycache__ a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 --- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 +++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
-@@ -1912,7 +1912,16 @@
+@@ -1918,7 +1918,16 @@
      LOG(NetworkCache, "(NetworkProcess) Executing cached redirect");
  
      m_isWaitingContinueWillSendRequestForCachedRedirect = true;

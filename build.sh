@@ -11,7 +11,7 @@
 #   fetch      download and verify WebKit and every dependency, unpack and patch WebKit
 #   hosttools  meson, gperf, unifdef, GLib tools, ICU (programs the build runs on this machine)
 #   deps       the libraries FrostByte ships (GLib, libsoup, GnuTLS, ICU, GStreamer, FFmpeg, ...)
-#   webkit     WPE WebKit 2.54.1 with the Leopard/PowerPC port
+#   webkit     WPE WebKit 2.54.4 with the Leopard/PowerPC port
 #   shell      the FrostByte browser shell
 #   app        a self-contained FrostByte.app (in build/dist/FrostByte-<target>/)
 #   dmg        a disk image of the app (not run by default)

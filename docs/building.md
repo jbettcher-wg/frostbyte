@@ -11,7 +11,7 @@ that is already done.
 | `fetch` | downloads WebKit and every dependency, verifies SHA-256, unpacks WebKit and applies `patches/` | downloaded |
 | `hosttools` | meson, gperf, unifdef, GLib's tools, a host ICU (programs the build runs) | built here |
 | `deps` | the ~40 packages FrostByte ships (GLib, libsoup, GnuTLS, ICU, HarfBuzz, GStreamer, FFmpeg, ...) | built here |
-| `webkit` | WPE WebKit 2.54.1 with the Leopard/PowerPC port | built here |
+| `webkit` | WPE WebKit 2.54.4 with the Leopard/PowerPC port | built here |
 | `shell` | the FrostByte shell | built here |
 | `app` | FrostByte.app with everything inside (`tools/package-app.py`), licence texts included, then checked (`tools/check-bundle.py`: thin ppc64, load commands against the SDK, entry points, and for g5/generic an instruction scan with llvm-objdump) | built here |
 | `dmg` | a disk image of the app (only with `--dmg`) | built here |
@@ -27,7 +27,7 @@ because building it takes a while.
 | the imported SDK | `~/.cache/frostbyte/sdk/MacOSX10.5.sdk` | |
 | installed toolchains | `~/.cache/frostbyte/toolchains/<id>-<host>/` | `--toolchain=<dir>` |
 | everything built | `build/` in the checkout | `LEOPARD_BUILD` or `--build-dir=` |
-| the WebKit source tree | `build/src/wpewebkit-2.54.1` (tarball + patches) | |
+| the WebKit source tree | `build/src/wpewebkit-2.54.4` (tarball + patches) | |
 | host tools | `build/host/` | |
 | a target's libraries | `build/stage-wpe-<target>/opt/wpe` | |
 | a target's WebKit build | `build/wpe-254-<target>/` | `WPE_BUILD_DIR` |

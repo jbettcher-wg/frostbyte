@@ -40,22 +40,22 @@ esac
 # Unpack WebKit and apply the port. The tree is rebuilt whenever the tarball or a patch changes,
 # so a patch update can never be applied on top of an older one.
 case " $cats " in *" wpe "*)
-    tarball=$(dl_path wpewebkit-2.54.1.tar.xz)
-    src="$LEOPARD_BUILD/src/wpewebkit-2.54.1"
+    tarball=$(dl_path wpewebkit-2.54.4.tar.xz)
+    src="$LEOPARD_BUILD/src/wpewebkit-2.54.4"
     patches=$(ls "$FB_ROOT"/patches/*.patch | LC_ALL=C sort)
     want=$( { sha256_file "$tarball"; for p in $patches; do sha256_file "$p"; done; } | tr '\n' ' ')
     if [ -f "$src/.frostbyte-stamp" ] && [ "$(cat "$src/.frostbyte-stamp")" = "$want" ]; then
         ok "WebKit source tree is current ($src)"
     else
-        say "unpack WebKit 2.54.1 and apply patches/"
+        say "unpack WebKit 2.54.4 and apply patches/"
         [ "${FB_DRY_RUN:-0}" = 1 ] && { note "(dry run: would unpack into $src)"; exit 0; }
         rm -rf "$src" "$src.tmp"; mkdir -p "$src.tmp"
         tar -C "$src.tmp" -xf "$tarball"
         for p in $patches; do
             note "patch ${p##*/}"
-            patch -d "$src.tmp/wpewebkit-2.54.1" -p1 -s -N < "$p" || die "${p##*/} does not apply to WebKit 2.54.1"
+            patch -d "$src.tmp/wpewebkit-2.54.4" -p1 -s -N < "$p" || die "${p##*/} does not apply to WebKit 2.54.4"
         done
-        mv "$src.tmp/wpewebkit-2.54.1" "$src"; rmdir "$src.tmp"
+        mv "$src.tmp/wpewebkit-2.54.4" "$src"; rmdir "$src.tmp"
         printf '%s' "$want" > "$src/.frostbyte-stamp"
         ok "WebKit source tree ready ($src)"
     fi

@@ -3,7 +3,7 @@
 # FrostByte
 
 FrostByte is a web browser for Mac OS X 10.5 Leopard on 64-bit PowerPC. It
-puts a native Cocoa interface, modelled on Camino, on WPE WebKit 2.54.1, with
+puts a native Cocoa interface, modelled on Camino, on WPE WebKit 2.54.4, with
 JavaScriptCore's JIT compilers ported to big-endian PowerPC. It loads current
 sites over TLS 1.3 and HTTP/2, and plays media through GStreamer and FFmpeg.
 
@@ -55,7 +55,7 @@ It does not run on a G3 or G4 (32-bit PowerPC) or on Intel Macs.
 
 | Area | Components |
 |---|---|
-| Engine | WPE WebKit 2.54.1 with the Leopard/PowerPC port, Skia (with AltiVec paths) |
+| Engine | WPE WebKit 2.54.4 with the Leopard/PowerPC port, Skia (with AltiVec paths) |
 | JavaScript | JavaScriptCore: LLInt interpreter, Baseline JIT, DFG and FTL optimising JITs, WebAssembly (in-place interpreter and BBQ JIT) |
 | Graphics | LeopardEGL: EGL 1.5 and OpenGL ES 2 over Leopard's OpenGL; WebGL 1 and 2 through ANGLE |
 | Media | GStreamer 1.28.9; FFmpeg 8.0.3 (H.264, VP8, VP9, AAC, MP3, Opus, Vorbis, FLAC decoders); dav1d 1.5.2; libogg 1.3.6, libvorbis 1.3.7; orc 0.4.42 |

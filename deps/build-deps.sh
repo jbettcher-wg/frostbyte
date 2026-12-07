@@ -192,7 +192,7 @@ pkg_libpsl() { unpack libpsl-0.21.5.tar.gz libpsl-0.21.5; mesonbuild libpsl-0.21
 pkg_libsoup() { unpack libsoup-3.6.5.tar.xz libsoup-3.6.5; mesonbuild libsoup-3.6.5 -Dtests=false -Dvapi=disabled -Dintrospection=disabled -Dgssapi=disabled -Dntlm=disabled -Dbrotli=disabled -Dsysprof=disabled -Ddocs=disabled -Dtls_check=false -Dpkcs11_tests=disabled -Dautobahn=disabled; }
 # Khronos EGL/GLES headers (from WPE's bundled ANGLE); LeopardEGL implements them.
 pkg_khrheaders() {
-    local inc="$LEOPARD_BUILD/src/wpewebkit-2.54.1/Source/ThirdParty/ANGLE/include"
+    local inc="$LEOPARD_BUILD/src/wpewebkit-2.54.4/Source/ThirdParty/ANGLE/include"
     for d in EGL KHR GLES2 GLES3; do mkdir -p "$WPE_SYSROOT/include/$d" && cp "$inc/$d"/*.h "$WPE_SYSROOT/include/$d/"; done
 }
 # LeopardEGL (ours, leopardegl/): EGL 1.5 over CGL (README section 18). libGLESv2 presents GLES 2.0
