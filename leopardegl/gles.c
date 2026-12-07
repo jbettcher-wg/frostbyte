@@ -29,6 +29,7 @@ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void *(*g_provider)(const char *);   /* gl33: RDNGLGetProcAddress (Mesa's entry points) */
 static int g_es_major = 2;
 static int g_modern;
+static unsigned g_gl21_caps;   /* LGL21_* bits measured by probe_gl21 (gl21 only) */
 
 LGL_EXPORT void lgl_set_provider(void *(*get_proc)(const char *), int es_major)
 {
@@ -278,6 +279,15 @@ static const struct { const char *es, *desktop; int es3; } k_modern_extension_ma
 static char *g_extensions;           /* space separated, as glGetString(GL_EXTENSIONS) */
 static const char *g_extension_list[64];
 static int g_extension_count;
+#if LEOPARD_EGL_WEBGL
+/* gl21, ANGLE's (little-endian client) contexts: the list above plus what probe_gl21 measured. The compositor's
+ * contexts (Skia, TextureMapper) keep the list above, so their rendering paths do not change with it. */
+static char *g_webgl_extensions;
+static const char *g_webgl_extension_list[64];
+static int g_webgl_extension_count;
+static pthread_mutex_t g_webgl_strings_lock = PTHREAD_MUTEX_INITIALIZER;   /* the probe must not hold up the compositor */
+static int current_client_le(void);
+#endif
 static char *g_version;
 static pthread_mutex_t g_strings_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -294,6 +304,281 @@ static int desktop_has(const char *all, const char *ext)
 static int desktop_has_any(const char *ext)
 {
     return desktop_has((const char *)real_glGetString()(GL_EXTENSIONS), ext);
+}
+
+/* ---- gl21: float formats and instancing, offered only as far as the driver measurably does them ----
+ * A 2.1 driver can name ARB_texture_float and still not filter, or render to, a float format on the GPU:
+ * the extension lets it fall back to software. So probe_gl21 measures what each format really does, once per
+ * process, on a throwaway context of the same pixel format, when the first WebGL (ANGLE) context asks for its
+ * extensions; build_webgl_strings offers the ES names from the results, to ANGLE's contexts only:
+ *  - texture: ARB_texture_float (+ ARB_half_float_pixel for FP16), and a 2x1 upload that reports a float
+ *    format (TEXTURE_RED_TYPE) and samples back exactly 0 and 1 with NEAREST (so the upload's byte order too);
+ *  - _linear: LINEAR halfway between those texels samples 0.5, with kCGLCPGPUFragmentProcessing still true
+ *    (a software fallback is not "filters");
+ *  - colour buffer: ARB_color_buffer_float (unclamped fragment colours), a complete 16x16 framebuffer (Apple's
+ *    NVIDIA driver calls anything narrower UNSUPPORTED), and a shader's (2, -1, 0.25, 1000) read back as is,
+ *    on the GPU. ANGLE re-checks RGBA16F completeness itself; RGBA32F it takes from EXT_color_buffer_float;
+ *  - instancing: ARB_instanced_arrays + ARB/EXT_draw_instanced and their entry points. ANGLE over ES 2.0 needs
+ *    GL_EXT_instanced_arrays (glVertexAttribDivisorEXT) and GL_EXT_draw_instanced (glDraw*InstancedEXT).
+ * Measured 2026-12-06 on the RadeonNI driver's 2.1 renderer: every bit. LEOPARD_GLES_DEBUG=1 prints them. */
+enum {
+    LGL21_FLOAT = 1, LGL21_FLOAT_LINEAR = 2, LGL21_FLOAT_RENDER = 4,
+    LGL21_HALF = 8, LGL21_HALF_LINEAR = 16, LGL21_HALF_RENDER = 32,   /* the FLOAT bits << 3 */
+    LGL21_INSTANCING = 64,
+};
+static const struct { const char *es; unsigned needs; } k_gl21_extension_map[] = {
+    { "GL_OES_texture_float", LGL21_FLOAT },
+    { "GL_OES_texture_float_linear", LGL21_FLOAT | LGL21_FLOAT_LINEAR },
+    { "GL_OES_texture_half_float", LGL21_HALF },
+    { "GL_OES_texture_half_float_linear", LGL21_HALF | LGL21_HALF_LINEAR },
+    { "GL_EXT_color_buffer_half_float", LGL21_HALF | LGL21_HALF_RENDER },
+    /* WebGL 1's WEBGL_color_buffer_float: ANGLE's RGBA32F renderability (CHROMIUM_color_buffer_float_rgba) */
+    { "GL_EXT_color_buffer_float", LGL21_FLOAT | LGL21_FLOAT_RENDER | LGL21_HALF_RENDER },
+    { "GL_EXT_instanced_arrays", LGL21_INSTANCING },
+    { "GL_EXT_draw_instanced", LGL21_INSTANCING },
+};
+
+#define LGL_RGBA32F 0x8814
+#define LGL_RGBA16F 0x881A
+#define LGL_HALF_FLOAT 0x140B
+#define LGL_TEXTURE_RED_TYPE 0x8C10
+#define LGL_CGLCP_GPU_FRAGMENT_PROCESSING 311   /* kCGLCPGPUFragmentProcessing */
+
+typedef struct {
+    GLenum (*get_error)(void);
+    void (*gen_textures)(GLsizei, GLuint *);
+    void (*delete_textures)(GLsizei, const GLuint *);
+    void (*bind_texture)(GLenum, GLuint);
+    void (*tex_parameteri)(GLenum, GLenum, GLint);
+    void (*tex_image)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+    void (*get_tex_level_parameteriv)(GLenum, GLint, GLenum, GLint *);
+    void (*gen_framebuffers)(GLsizei, GLuint *);
+    void (*delete_framebuffers)(GLsizei, const GLuint *);
+    void (*bind_framebuffer)(GLenum, GLuint);
+    void (*framebuffer_texture)(GLenum, GLenum, GLenum, GLuint, GLint);
+    GLenum (*check_framebuffer)(GLenum);
+    GLuint (*create_shader)(GLenum);
+    GLuint (*create_program)(void);
+    void (*shader_source)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+    void (*compile_shader)(GLuint);
+    void (*attach_shader)(GLuint, GLuint);
+    void (*link_program)(GLuint);
+    void (*use_program)(GLuint);
+    void (*get_programiv)(GLuint, GLenum, GLint *);
+    GLint (*get_uniform_location)(GLuint, const GLchar *);
+    void (*uniform1i)(GLint, GLint);
+    void (*uniform2f)(GLint, GLfloat, GLfloat);
+    void (*uniform4f)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
+    void (*viewport)(GLint, GLint, GLsizei, GLsizei);
+    void (*clear_color)(GLfloat, GLfloat, GLfloat, GLfloat);
+    void (*clear)(GLbitfield);
+    void (*rectf)(GLfloat, GLfloat, GLfloat, GLfloat);
+    void (*read_pixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+    void *(*cgl_get_current)(void);
+    int (*cgl_get_parameter)(void *, int, GLint *);
+} ProbeGL;
+
+static int probe_gpu_fragments(const ProbeGL *g)
+{
+    GLint v = 1;
+    if (!g->cgl_get_parameter || !g->cgl_get_current ||
+        g->cgl_get_parameter(g->cgl_get_current(), LGL_CGLCP_GPU_FRAGMENT_PROCESSING, &v) != 0)
+        v = 1;   /* the renderer cannot say: the readback decides */
+    return v != 0;
+}
+
+static GLuint probe_program(const ProbeGL *g, const char *fs)
+{
+    static const char *vs = "void main() { gl_Position = gl_Vertex; }";
+    GLuint v = g->create_shader(GL_VERTEX_SHADER), f = g->create_shader(GL_FRAGMENT_SHADER), p = g->create_program();
+    GLint ok = 0;
+    g->shader_source(v, 1, &vs, NULL);
+    g->shader_source(f, 1, &fs, NULL);
+    g->compile_shader(v);
+    g->compile_shader(f);
+    g->attach_shader(p, v);
+    g->attach_shader(p, f);
+    g->link_program(p);
+    g->get_programiv(p, GL_LINK_STATUS, &ok);
+    return ok ? p : 0;
+}
+
+/* A 16x16 framebuffer on a new texture of internal/type, bound, with the viewport on it. */
+static GLuint probe_target(const ProbeGL *g, GLint internal, GLenum type, GLuint *texture, GLenum *status)
+{
+    GLuint fb = 0;
+    g->gen_textures(1, texture);
+    g->bind_texture(GL_TEXTURE_2D, *texture);
+    g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    g->tex_image(GL_TEXTURE_2D, 0, internal, 16, 16, 0, GL_RGBA, type, NULL);
+    g->gen_framebuffers(1, &fb);
+    g->bind_framebuffer(GL_FRAMEBUFFER, fb);
+    g->framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *texture, 0);
+    g->viewport(0, 0, 16, 16);
+    *status = g->check_framebuffer(GL_FRAMEBUFFER);
+    return fb;
+}
+
+static void probe_release_target(const ProbeGL *g, GLuint fb, GLuint texture)
+{
+    g->bind_framebuffer(GL_FRAMEBUFFER, 0);
+    g->delete_framebuffers(1, &fb);
+    g->delete_textures(1, &texture);
+}
+
+/* One float format: its LGL21_FLOAT, _FLOAT_LINEAR and _FLOAT_RENDER bits. */
+static unsigned probe_float_format(const ProbeGL *g, GLuint sample, GLuint constant, GLint internal, GLenum type)
+{
+    static const GLfloat f32[8] = { 0, 0, 0, 0, 1, 1, 1, 1 };
+    static const uint16_t f16[8] = { 0, 0, 0, 0, 0x3C00, 0x3C00, 0x3C00, 0x3C00 };   /* host order: no unpack swap here */
+    unsigned caps = 0;
+    GLuint texture = 0, target_texture = 0;
+    GLenum status = 0;
+    GLint red_type = 0;
+    while (g->get_error() != GL_NO_ERROR) { }
+    g->gen_textures(1, &texture);
+    g->bind_texture(GL_TEXTURE_2D, texture);
+    g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    g->tex_image(GL_TEXTURE_2D, 0, internal, 2, 1, 0, GL_RGBA, type, type == GL_FLOAT ? (const void *)f32 : (const void *)f16);
+    g->get_tex_level_parameteriv(GL_TEXTURE_2D, 0, LGL_TEXTURE_RED_TYPE, &red_type);
+    if (g->get_error() == GL_NO_ERROR && red_type == GL_FLOAT && sample) {
+        static const GLfloat s[3] = { 0.25f, 0.75f, 0.5f };   /* texel 0, texel 1, halfway */
+        int sampled[3] = { -1, -1, -1 }, gpu = 0;
+        GLuint fb = probe_target(g, GL_RGBA8_OES, GL_UNSIGNED_BYTE, &target_texture, &status);
+        if (status == GL_FRAMEBUFFER_COMPLETE) {
+            g->use_program(sample);
+            g->uniform1i(g->get_uniform_location(sample, "t"), 0);
+            for (int i = 0; i < 3; i++) {
+                GLint filter = i == 2 ? GL_LINEAR : GL_NEAREST;
+                uint8_t px[4] = { 0 };
+                g->bind_texture(GL_TEXTURE_2D, texture);
+                g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+                g->tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+                g->uniform2f(g->get_uniform_location(sample, "c"), s[i], 0.5f);
+                g->clear_color(0.2f, 0.2f, 0.2f, 0.2f);
+                g->clear(GL_COLOR_BUFFER_BIT);
+                g->rectf(-1, -1, 1, 1);
+                if (i == 2)
+                    gpu = probe_gpu_fragments(g);
+                g->read_pixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                sampled[i] = px[0] == px[1] && px[1] == px[2] && px[2] == px[3] ? px[0] : -1;
+            }
+        }
+        probe_release_target(g, fb, target_texture);
+        if (sampled[0] == 0 && sampled[1] == 255)
+            caps |= LGL21_FLOAT;
+        if ((caps & LGL21_FLOAT) && sampled[2] >= 126 && sampled[2] <= 129 && gpu)
+            caps |= LGL21_FLOAT_LINEAR;
+    }
+    g->delete_textures(1, &texture);
+    if ((caps & LGL21_FLOAT) && constant) {
+        GLuint fb = probe_target(g, internal, type, &target_texture, &status);
+        if (status == GL_FRAMEBUFFER_COMPLETE) {
+            GLfloat px[4] = { 0 };
+            g->use_program(constant);
+            g->uniform4f(g->get_uniform_location(constant, "v"), 2.0f, -1.0f, 0.25f, 1000.0f);
+            g->clear_color(0, 0, 0, 0);
+            g->clear(GL_COLOR_BUFFER_BIT);
+            g->rectf(-1, -1, 1, 1);
+            int gpu = probe_gpu_fragments(g);
+            g->read_pixels(8, 8, 1, 1, GL_RGBA, GL_FLOAT, px);
+            if (gpu && px[0] == 2.0f && px[1] == -1.0f && px[2] == 0.25f && px[3] == 1000.0f && g->get_error() == GL_NO_ERROR)
+                caps |= LGL21_FLOAT_RENDER;
+        }
+        probe_release_target(g, fb, target_texture);
+    }
+    g->use_program(0);
+    while (g->get_error() != GL_NO_ERROR) { }
+    return caps;
+}
+
+/* Measures into g_gl21_caps on the current context (a fresh one: see probe_gl21_on_own_context). */
+static void probe_gl21(void)
+{
+    const char *desktop = (const char *)real_glGetString()(GL_EXTENSIONS);
+    unsigned caps = 0;
+    if (!desktop || g_modern)
+        return;
+    if (desktop_has(desktop, "GL_ARB_instanced_arrays") &&
+        (desktop_has(desktop, "GL_ARB_draw_instanced") || desktop_has(desktop, "GL_EXT_draw_instanced")) &&
+        lgl_resolve("glVertexAttribDivisor") && lgl_resolve("glDrawArraysInstanced") && lgl_resolve("glDrawElementsInstanced"))
+        caps |= LGL21_INSTANCING;
+    if (desktop_has(desktop, "GL_ARB_texture_float") && desktop_has(desktop, "GL_EXT_framebuffer_object")) {
+        ProbeGL g;
+        int complete = 1;
+#define PROBE_FN(member, name) complete &= (g.member = (__typeof__(g.member))lgl_resolve(name)) != NULL
+        PROBE_FN(get_error, "glGetError");
+        PROBE_FN(gen_textures, "glGenTextures");
+        PROBE_FN(delete_textures, "glDeleteTextures");
+        PROBE_FN(bind_texture, "glBindTexture");
+        PROBE_FN(tex_parameteri, "glTexParameteri");
+        PROBE_FN(tex_image, "glTexImage2D");
+        PROBE_FN(get_tex_level_parameteriv, "glGetTexLevelParameteriv");
+        PROBE_FN(gen_framebuffers, "glGenFramebuffersEXT");
+        PROBE_FN(delete_framebuffers, "glDeleteFramebuffersEXT");
+        PROBE_FN(bind_framebuffer, "glBindFramebufferEXT");
+        PROBE_FN(framebuffer_texture, "glFramebufferTexture2DEXT");
+        PROBE_FN(check_framebuffer, "glCheckFramebufferStatusEXT");
+        PROBE_FN(create_shader, "glCreateShader");
+        PROBE_FN(create_program, "glCreateProgram");
+        PROBE_FN(shader_source, "glShaderSource");
+        PROBE_FN(compile_shader, "glCompileShader");
+        PROBE_FN(attach_shader, "glAttachShader");
+        PROBE_FN(link_program, "glLinkProgram");
+        PROBE_FN(use_program, "glUseProgram");
+        PROBE_FN(get_programiv, "glGetProgramiv");
+        PROBE_FN(get_uniform_location, "glGetUniformLocation");
+        PROBE_FN(uniform1i, "glUniform1i");
+        PROBE_FN(uniform2f, "glUniform2f");
+        PROBE_FN(uniform4f, "glUniform4f");
+        PROBE_FN(viewport, "glViewport");
+        PROBE_FN(clear_color, "glClearColor");
+        PROBE_FN(clear, "glClear");
+        PROBE_FN(rectf, "glRectf");
+        PROBE_FN(read_pixels, "glReadPixels");
+#undef PROBE_FN
+        pthread_once(&g_once, open_libs);
+        g.cgl_get_current = g_libgl ? (void *(*)(void))dlsym(g_libgl, "CGLGetCurrentContext") : NULL;
+        g.cgl_get_parameter = g_libgl ? (int (*)(void *, int, GLint *))dlsym(g_libgl, "CGLGetParameter") : NULL;
+        if (complete) {
+            GLuint sample = probe_program(&g, "uniform sampler2D t; uniform vec2 c; void main() { gl_FragColor = texture2D(t, c); }");
+            GLuint constant = desktop_has(desktop, "GL_ARB_color_buffer_float")
+                ? probe_program(&g, "uniform vec4 v; void main() { gl_FragColor = v; }") : 0;
+            caps |= probe_float_format(&g, sample, constant, LGL_RGBA32F, GL_FLOAT);
+            if (desktop_has(desktop, "GL_ARB_half_float_pixel"))
+                caps |= probe_float_format(&g, sample, constant, LGL_RGBA16F, LGL_HALF_FLOAT) << 3;
+        }
+    }
+    g_gl21_caps = caps;
+    if (lgl_debug_level)
+        fprintf(stderr, "LeopardEGL: gl21 measured: float %s%s%s, half float %s%s%s, instancing %s\n",
+                caps & LGL21_FLOAT ? "yes" : "no", caps & LGL21_FLOAT_LINEAR ? " linear" : "",
+                caps & LGL21_FLOAT_RENDER ? " render" : "", caps & LGL21_HALF ? "yes" : "no",
+                caps & LGL21_HALF_LINEAR ? " linear" : "", caps & LGL21_HALF_RENDER ? " render" : "",
+                caps & LGL21_INSTANCING ? "yes" : "no");
+}
+
+/* The probe leaves nothing behind in a context a page could see: it runs on a new context of the current one's
+ * pixel format (no share group), which is destroyed afterwards; the caller's context is current again on return. */
+static void probe_gl21_on_own_context(void)
+{
+    pthread_once(&g_once, open_libs);
+    void *(*get_current)(void) = g_libgl ? (void *(*)(void))dlsym(g_libgl, "CGLGetCurrentContext") : NULL;
+    void *(*get_pixel_format)(void *) = g_libgl ? (void *(*)(void *))dlsym(g_libgl, "CGLGetPixelFormat") : NULL;   /* 10.5 */
+    int (*create)(void *, void *, void **) = g_libgl ? (int (*)(void *, void *, void **))dlsym(g_libgl, "CGLCreateContext") : NULL;
+    int (*set_current)(void *) = g_libgl ? (int (*)(void *))dlsym(g_libgl, "CGLSetCurrentContext") : NULL;
+    int (*destroy)(void *) = g_libgl ? (int (*)(void *))dlsym(g_libgl, "CGLDestroyContext") : NULL;
+    if (!get_current || !get_pixel_format || !create || !set_current || !destroy)
+        return;
+    void *caller = get_current(), *pixel_format = caller ? get_pixel_format(caller) : NULL, *probe = NULL;
+    if (!pixel_format || create(pixel_format, NULL, &probe) != 0 || !probe)
+        return;
+    if (set_current(probe) == 0)
+        probe_gl21();
+    set_current(caller);
+    destroy(probe);
 }
 #endif
 
@@ -364,6 +649,37 @@ static void build_strings(void)
     pthread_mutex_unlock(&g_strings_lock);
 }
 
+#if LEOPARD_EGL_WEBGL
+static int webgl_list_current(void) { return !g_modern && current_client_le(); }
+
+static void build_webgl_strings(void)   /* after build_strings */
+{
+    pthread_mutex_lock(&g_webgl_strings_lock);
+    if (!g_webgl_extensions) {
+        const char *hide = getenv("LEOPARD_GLES_HIDE_EXT");
+        size_t size = strlen(g_extensions) + 1;
+        probe_gl21_on_own_context();
+        for (unsigned i = 0; i < sizeof k_gl21_extension_map / sizeof k_gl21_extension_map[0]; i++)
+            size += strlen(k_gl21_extension_map[i].es) + 1;
+        char *list = malloc(size);
+        strcpy(list, g_extensions);
+        memcpy(g_webgl_extension_list, g_extension_list, sizeof g_extension_list);
+        g_webgl_extension_count = g_extension_count;
+        for (unsigned i = 0; i < sizeof k_gl21_extension_map / sizeof k_gl21_extension_map[0]; i++) {
+            unsigned needs = k_gl21_extension_map[i].needs;
+            if ((g_gl21_caps & needs) != needs || (hide && strstr(hide, k_gl21_extension_map[i].es)))
+                continue;
+            if (*list)
+                strcat(list, " ");
+            strcat(list, k_gl21_extension_map[i].es);
+            g_webgl_extension_list[g_webgl_extension_count++] = k_gl21_extension_map[i].es;
+        }
+        g_webgl_extensions = list;
+    }
+    pthread_mutex_unlock(&g_webgl_strings_lock);
+}
+#endif
+
 /* ---- the entry points that differ between GLES 2.0 and desktop GL ---- */
 
 LGL_EXPORT const GLubyte *GL_APIENTRY glGetString(GLenum name)
@@ -380,6 +696,12 @@ LGL_EXPORT const GLubyte *GL_APIENTRY glGetString(GLenum name)
         return (const GLubyte *)"OpenGL ES GLSL ES 1.00";
     case GL_EXTENSIONS:
         build_strings();
+#if LEOPARD_EGL_WEBGL
+        if (webgl_list_current()) {
+            build_webgl_strings();
+            return (const GLubyte *)g_webgl_extensions;
+        }
+#endif
         return (const GLubyte *)g_extensions;
     }
     return real_glGetString()(name);
@@ -389,6 +711,12 @@ LGL_EXPORT const GLubyte *GL_APIENTRY glGetStringi(GLenum name, GLuint index)
 {
     if (name == GL_EXTENSIONS) {
         build_strings();
+#if LEOPARD_EGL_WEBGL
+        if (webgl_list_current()) {
+            build_webgl_strings();
+            return index < (GLuint)g_webgl_extension_count ? (const GLubyte *)g_webgl_extension_list[index] : NULL;
+        }
+#endif
         return index < (GLuint)g_extension_count ? (const GLubyte *)g_extension_list[index] : NULL;
     }
     return NULL;
@@ -436,6 +764,13 @@ LGL_EXPORT void GL_APIENTRY glGetIntegerv(GLenum pname, GLint *data)
     switch (pname) {
     case GL_NUM_EXTENSIONS:
         build_strings();
+#if LEOPARD_EGL_WEBGL
+        if (webgl_list_current()) {
+            build_webgl_strings();
+            *data = g_webgl_extension_count;
+            return;
+        }
+#endif
         *data = g_extension_count;
         return;
     case GL_MAJOR_VERSION:
@@ -690,13 +1025,15 @@ static GLenum bgra_type(GLenum format, GLenum type)
 #if LEOPARD_EGL_WEBGL
 /* GLES 2.0 floating-point textures (OES_texture_float / OES_texture_half_float) are unsized: desktop GL would
  * store GL_RGBA + GL_FLOAT as RGBA8. Map to the sized float formats, and GL_HALF_FLOAT_OES (0x8D61) to
- * GL_HALF_FLOAT (0x140B), which is all desktop GL knows (plan 3.3 rule 4). */
+ * GL_HALF_FLOAT (0x140B), which is all desktop GL knows (plan 3.3 rule 4); on gl21 the ARB_texture_float
+ * formats and ARB_half_float_pixel's HALF_FLOAT_ARB, the same enums. A little-endian client's half floats are
+ * 16-bit elements to UNPACK/PACK_SWAP_BYTES, so they take the same swap as every other 16-bit type. */
 #define LGL_HALF_FLOAT_OES 0x8D61
-#define LGL_HALF_FLOAT 0x140B
 static GLenum es_type(GLenum type) { return type == LGL_HALF_FLOAT_OES ? LGL_HALF_FLOAT : type; }
 static GLint es_internal_format(GLint internalformat, GLenum type)
 {
-    if (!g_modern || (type != GL_FLOAT && type != LGL_HALF_FLOAT_OES && type != LGL_HALF_FLOAT))
+    if (!(g_modern || (g_gl21_caps & (LGL21_FLOAT | LGL21_HALF))) ||
+        (type != GL_FLOAT && type != LGL_HALF_FLOAT_OES && type != LGL_HALF_FLOAT))
         return internalformat;
     int half = type != GL_FLOAT;
     switch (internalformat) {
